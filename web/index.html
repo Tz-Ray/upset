@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upset: flip a bit, land a spacecraft</title>
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Flip a bit, land a spacecraft</h1>
+    <p>Here is all the memory in which six tasks fly a small lander to Mars: 57 344 bits. Click one to flip it, as a particle from space
+      would. A twin flies along untouched, and whatever is different from the twin turns <b class="differs">orange</b>. What the processor
+      has just read glows <b class="touched">blue</b>. After each flip, time slows down for a moment.</p>
+  </header>
+  <div class="controls">
+    <button id="play" type="button">Pause</button>
+    <button id="back" type="button">Back 1 s</button>
+    <label>Speed <select id="speed">
+      <option value="1" selected>1×</option><option value="0.1">1/10</option><option value="0.01">1/100</option><option value="0.001">1/1000</option>
+    </select></label>
+    <button id="random" type="button">Flip any bit</button>
+    <label>Radiation <select id="rate">
+      <option value="0">none</option><option value="1">1 flip a second</option><option value="10">10 a second</option>
+      <option value="100">100 a second</option><option value="1000">1000 a second</option>
+    </select></label>
+    <button id="again" type="button">New landing</button>
+  </div>
+  <div class="columns">
+    <section class="flight" aria-label="The two landers">
+      <canvas id="scene" role="img" aria-label="The lander, and its twin as an outline"></canvas>
+      <table>
+        <thead><tr><td></td><th scope="col">Height</th><th scope="col">Speed</th><th scope="col">Tilt</th><th scope="col">Off the site</th></tr></thead>
+        <tbody id="numbers"></tbody>
+      </table>
+      <p id="fate"></p>
+      <fieldset>
+        <legend>Defences of the next landing</legend>
+        <label><input type="checkbox" id="restarts" checked> Start tasks again that fail or get stuck</label>
+        <label><input type="checkbox" id="renewals" checked> Begin every round with clean memory and registers</label>
+      </fieldset>
+      <h2>What happened</h2>
+      <ol id="log" aria-live="polite"></ol>
+    </section>
+    <section class="memory" aria-label="Memory">
+      <div id="regions">
+        <div class="region pointed"><h3>Under the pointer</h3><p id="about" aria-live="polite"></p></div>
+      </div>
+    </section>
+  </div>
+  <footer>
+    <p>The program is the real one: the flight software and the real-time kernel of
+      <a href="https://github.com/Tz-Ray/escapement">escapement</a>, compiled for RISC-V. The machine around it is emulated here in the page, and
+      exactly repeatable, so the page can fly ahead and tell how it will end. How often a flip matters is measured in
+      <a href="https://github.com/Tz-Ray/upset">upset</a>.</p>
+  </footer>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

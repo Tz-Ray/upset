@@ -1,0 +1,22 @@
+{
+  "name": "upset-page",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Flip a bit in a lander's memory and see what it does: one HTML file that needs no server",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "machine": "cargo build --profile wasm --target wasm32-unknown-unknown -p web",
+    "typecheck": "tsc",
+    "test": "node --test \"test/*.test.ts\"",
+    "build": "tsc && vite build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}

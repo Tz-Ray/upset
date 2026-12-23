@@ -1,0 +1,17 @@
+[package]
+name = "web"
+description = "Two landings side by side for a web page, and one of them can be hit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+flight = { path = "../flight" }
+machine = { path = "../machine" }
