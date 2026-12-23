@@ -1,0 +1,27 @@
+name: storm # how much radiation can the lander take? The same landings as in escapement, there in QEMU, and here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      options: { description: Options for storm, default: "--flights 50" }
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  storm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      OPTIONS: ${{ inputs.options }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: cargo build --release -p storm
+      - run: |
+          read -ra options <<< "$OPTIONS"
+          target/release/storm --jobs "$(nproc)" "${options[@]}"

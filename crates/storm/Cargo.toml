@@ -1,0 +1,13 @@
+[package]
+name = "storm"
+description = "How much radiation can the lander take, and what helps?"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flight = { path = "../flight" }

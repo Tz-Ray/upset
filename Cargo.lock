@@ -14,6 +14,13 @@ name = "machine"
 version = "0.1.0"
 
 [[package]]
+name = "storm"
+version = "0.1.0"
+dependencies = [
+ "flight",
+]
+
+[[package]]
 name = "survey"
 version = "0.1.0"
 dependencies = [
