@@ -65,8 +65,10 @@ with restarts, 9 of them in one cell (1,000 flips a second, restarts only). Ther
 one interrupt that comes an instruction later is enough for another ending. About one landing in ten also differs between two runs of QEMU.
 
 **One flight never ended, in neither machine:** seed 47 with 3,000 flips a second and restarts. Here one can look inside. After 30.65 seconds the
-world itself was stopped, which is a task too. The supervisor had the right to stop any task, and had just gone on with a flipped bit in a
-number of a task. Escapement now gives that right for a list of tasks. The programs and the table here are from before that.
+supervisor stopped a task that hung, `sys_stop(4)`, and was interrupted right after it. While it waited, a bit flipped in its saved program
+counter: `80004516` became `80004512`, one instruction back. So it made the same call again, but where the number of the task had been, there
+was now the answer to the first call: 0, for success. Task 0 is the world, and it stopped. Escapement now gives the right to stop tasks for a
+list of them. The programs and the table here are from before that.
 
 ## What is not compared
 
