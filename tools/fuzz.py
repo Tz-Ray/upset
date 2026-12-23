@@ -284,7 +284,8 @@ def main():
                 explain(theirs, ours)
                 narrow(make(seed), directory, seed)
     what = "landings" if args.lander else "streams"
-    print(f"{args.runs - different} of {args.runs} {what} are the same in QEMU and here" + (f", {again} after more than one try" if again else f", with {traps} traps"))
+    more = f", {again} after more than one try" if again else f", with {traps} traps" if traps else ""
+    print(f"{args.runs - different} of {args.runs} {what} are the same in QEMU and here{more}")
     sys.exit(bool(different))
 
 

@@ -10,10 +10,9 @@ mod decode;
 pub mod elf;
 mod protection;
 
-pub use bus::{RAM, Uart};
+pub use bus::{Bus, RAM, Uart};
 pub use decode::{Instruction, Op, decode};
 
-use bus::Bus;
 use decode::{NOWHERE, is_compressed};
 use protection::Protection;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -225,6 +224,20 @@ impl Machine {
         self.registers.pc
     }
 
+    /// Of x0 to x31
+    pub fn register(&self, number: usize) -> u32 {
+        self.registers.x[number]
+    }
+
+    /// Also when the running program may not read it
+    pub fn control_register(&self, number: u32) -> Option<u32> {
+        self.csr_value(number)
+    }
+
+    pub fn in_machine_mode(&self) -> bool {
+        self.registers.machine_mode
+    }
+
     /// Two machines with the same fingerprint will do the same from now on, at the same time. (Unless the program reads how
     /// many instructions were executed, or 64 bits are the same by accident.) What was printed so far does not count.
     pub fn fingerprint(&self) -> u64 {
@@ -232,6 +245,19 @@ impl Machine {
         (&self.registers, &self.protection, self.nanoseconds(), self.shift).hash(&mut hasher);
         self.bus.hash_state(&mut hasher);
         hasher.finish()
+    }
+
+    /// Takes an interrupt if one is due, as [`Machine::run`] would do before the next instruction. For those who want to see
+    /// the moment between the two.
+    pub fn take_interrupt(&mut self) {
+        if self.bus.clock.alarm.is_some_and(|alarm| self.nanoseconds() >= alarm) {
+            self.bus.clock.ring();
+            self.look = true;
+        }
+        if self.look {
+            self.look = false;
+            self.interrupt();
+        }
     }
 
     /// Runs until the clock shows this many nanoseconds or the machine stops. It can end up to one instruction later, or
@@ -269,20 +295,38 @@ impl Machine {
                 self.interrupt();
             }
             self.instructions += 1;
-            if let Err(Trouble) = self.step(watch) {
-                match self.trouble.clone() {
-                    Break::Exception(e) => {
-                        if !e.counted && !(self.like_qemu && e.cause != Cause::FetchFault && self.alone(self.registers.pc)) {
-                            self.instructions -= 1;
-                        }
-                        self.trap(e.cause as u32, e.value);
-                    }
-                    Break::Stop(Stop::Time) => return Ok(()), // something changed about time
-                    Break::Stop(stop) => return Err(stop),
-                }
+            if let Err(Trouble) = self.step(watch)
+                && let Some(stop) = self.trouble()
+            {
+                return if stop == Stop::Time { Ok(()) } else { Err(stop) }; // Time: something changed about it
             }
         }
         Ok(())
+    }
+
+    /// Goes to the handler after an exception, or says why the machine stops.
+    fn trouble(&mut self) -> Option<Stop> {
+        match self.trouble.clone() {
+            Break::Exception(e) => {
+                if !e.counted && !(self.like_qemu && e.cause != Cause::FetchFault && self.alone(self.registers.pc)) {
+                    self.instructions -= 1;
+                }
+                self.trap(e.cause as u32, e.value);
+                None
+            }
+            Break::Stop(stop) => Some(stop),
+        }
+    }
+
+    /// Executes one instruction, without a look at interrupts. If it fails, the next one is the first of the handler. In contrast,
+    /// [`Machine::run`] goes on after that, because an instruction that fails takes no time.
+    pub fn one(&mut self) -> Stop {
+        self.end = self.instructions + 1;
+        self.instructions += 1;
+        match self.step(&mut Nobody) {
+            Ok(()) => Stop::Time,
+            Err(Trouble) => self.trouble().unwrap_or(Stop::Time),
+        }
     }
 
     fn pending(&self) -> u32 {
@@ -709,6 +753,11 @@ impl Machine {
                 return None;
             }
         }
+        self.csr_value(number)
+    }
+
+    fn csr_value(&self, number: u32) -> Option<u32> {
+        let r = &self.registers;
         let now = self.nanoseconds();
         Some(match number {
             0x300 => r.status,

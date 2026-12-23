@@ -59,8 +59,11 @@ fn symbols(file: &File) -> Result<Vec<Symbol>, String> {
         let names = file.word(sections + names * size + 16)?;
         for at in (table..table + length).step_by(16) {
             let kind = file.bytes(at + 12, 1)?[0] & 15;
-            if kind == 1 || kind == 2 {
-                symbols.push(Symbol { name: file.text(names + file.word(at)?)?, address: file.word(at + 4)?, size: file.word(at + 8)? });
+            let name = file.text(names + file.word(at)?)?;
+            // Data, functions, and labels in assembly code, but not those that compilers make up.
+            let label = kind == 0 && (1..0xff00).contains(&file.half(at + 14)?) && !name.is_empty() && !name.starts_with(['.', '$']);
+            if kind == 1 || kind == 2 || label {
+                symbols.push(Symbol { name, address: file.word(at + 4)?, size: file.word(at + 8)? });
             }
         }
     }
