@@ -1,0 +1,81 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --release -- --deny warnings
+      - run: cargo test --workspace --release
+
+  qemu: # is it the same as in QEMU?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: tools/fetch.sh
+      - run: cargo build --release --example run
+      - name: Random instructions, other ones each time
+        run: python3 tools/fuzz.py --runs 2000 --first "$((GITHUB_RUN_NUMBER * 10000))"
+      - name: Whole landings
+        run: python3 tools/fuzz.py --lander --runs 12
+
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup target add wasm32-unknown-unknown
+      - run: npm ci
+        working-directory: web
+      - run: npm run machine
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - run: npm test
+        working-directory: web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: page, path: web/dist/index.html }
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Install linters
+        run: |
+          fetch() { curl -fsSL --retry 3 -o "$1" "$3" && echo "$2  $1" | sha256sum --check; }
+          mkdir "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP/bin" && echo "$PWD" >>"$GITHUB_PATH"
+          github=https://github.com
+          fetch actionlint.tgz 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 \
+            $github/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          fetch gitleaks.tgz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb \
+            $github/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          tar xzf actionlint.tgz actionlint
+          tar xzf gitleaks.tgz gitleaks
+      - run: actionlint
+      - run: shellcheck tools/*.sh # comes with the runner
+      - name: Look for secrets in the whole history
+        run: gitleaks git --redact --verbose .
