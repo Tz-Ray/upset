@@ -16,6 +16,7 @@ pub use decode::{Instruction, Op, decode};
 use bus::Bus;
 use decode::{NOWHERE, is_compressed};
 use protection::Protection;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 /// Why [`Machine::run`] returned.
@@ -47,6 +48,7 @@ enum Cause {
 
 /// An exception, with what goes into mtval. `counted`: QEMU counts an instruction that asks for the exception, such as ecall,
 /// but not one that could not be carried out.
+#[derive(Clone)]
 struct Exception {
     cause: Cause,
     value: u32,
@@ -54,16 +56,14 @@ struct Exception {
 }
 
 /// Something ended the instruction early.
+#[derive(Clone)]
 enum Break {
     Exception(Exception),
     Stop(Stop),
 }
 
-impl From<Exception> for Break {
-    fn from(e: Exception) -> Self {
-        Break::Exception(e)
-    }
-}
+/// The instruction ended early, and `Machine::trouble` says why. An empty type, because every instruction returns it or not.
+struct Trouble;
 
 /// An interrupt or exception, as [`Machine::log`] keeps them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,10 +95,10 @@ const BOOT_A2: u32 = 0x1028;
 /// after a look at this. The registers they set then exist here, and do nothing.
 const ISA: u32 = 1 << 30 | 1 | 1 << 2 | 1 << 8 | 1 << 12 | 1 << 18 | 1 << 20;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Hash)]
 struct Registers {
-    /// The last one swallows what is written to x0.
-    x: [u32; 33],
+    /// 32, one that swallows what is written to x0, and a rest that makes every index that is less than 64 a good one.
+    x: [u32; 64],
     pc: u32,
     machine_mode: bool,
     reserved: Option<u32>,
@@ -113,6 +113,17 @@ struct Registers {
     ignored: [u32; 3],           // medeleg, mideleg, satp
 }
 
+/// Somebody who wants to know what a program does with its memory. The time is in nanoseconds, after the instruction.
+pub trait Watch {
+    fn read(&mut self, _time: u64, _address: u32, _size: u32) {}
+    fn write(&mut self, _time: u64, _address: u32, _size: u32) {}
+}
+
+/// Costs nothing.
+pub struct Nobody;
+
+impl Watch for Nobody {}
+
 #[derive(Clone)]
 pub struct Machine {
     registers: Registers,
@@ -124,9 +135,10 @@ pub struct Machine {
     /// An instruction takes 2 to this power nanoseconds.
     shift: u32,
     /// Everything from the start of the RAM to the end of the program's code, decoded, for every even address.
-    code: Arc<Vec<Instruction>>,
+    code: Arc<[Instruction]>,
     /// Interrupts have to be looked at before the next instruction.
     look: bool,
+    trouble: Break,
     /// Up to here, in instructions, nothing can come from outside.
     end: u64,
     /// Do what QEMU 9.2 does also where the manual says something else, to compare the two:
@@ -143,7 +155,7 @@ impl Machine {
     pub fn new(memory: usize, shift: u32) -> Self {
         Machine {
             registers: Registers {
-                x: [0; 33],
+                x: [0; 64],
                 pc: RAM,
                 machine_mode: true,
                 reserved: None,
@@ -162,8 +174,9 @@ impl Machine {
             instructions: BOOT_INSTRUCTIONS,
             waited: 0,
             shift,
-            code: Arc::new(Vec::new()),
+            code: Arc::new([]),
             look: true,
+            trouble: Break::Stop(Stop::Time),
             end: 0,
             like_qemu: false,
             log: None,
@@ -190,7 +203,7 @@ impl Machine {
     }
 
     fn decode_up_to(&mut self, end: u32) {
-        self.code = Arc::new((RAM..end).step_by(2).map(|at| decode(self.bus.peek_word(at))).collect());
+        self.code = (RAM..end).step_by(2).map(|at| decode(self.bus.peek_word(at))).collect();
     }
 
     pub fn nanoseconds(&self) -> u64 {
@@ -205,19 +218,23 @@ impl Machine {
         self.registers.pc
     }
 
-    /// Whether both will do the same from now on. The clock counts, but not what the program has printed so far.
-    pub fn same_state(&self, other: &Machine) -> bool {
-        self.registers == other.registers
-            && self.protection == other.protection
-            && self.instructions == other.instructions
-            && self.waited == other.waited
-            && self.shift == other.shift
-            && self.bus.same_state(&other.bus)
+    /// Two machines with the same fingerprint will do the same from now on, at the same time. (Unless the program reads how
+    /// many instructions were executed, or 64 bits are the same by accident.) What was printed so far does not count.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (&self.registers, &self.protection, self.nanoseconds(), self.shift).hash(&mut hasher);
+        self.bus.hash_state(&mut hasher);
+        hasher.finish()
     }
 
     /// Runs until the clock shows this many nanoseconds or the machine stops. It can end up to one instruction later, or
     /// much later if it waited for an alarm.
     pub fn run(&mut self, until: u64) -> Stop {
+        self.run_watched(until, &mut Nobody)
+    }
+
+    /// The same, and tells `watch` about everything the program reads and writes in memory.
+    pub fn run_watched<W: Watch>(&mut self, until: u64, watch: &mut W) -> Stop {
         loop {
             let now = self.nanoseconds();
             if self.bus.clock.alarm.is_some_and(|alarm| now >= alarm) {
@@ -230,14 +247,14 @@ impl Machine {
             // Up to here nothing can come from outside.
             let next = self.bus.clock.alarm.map_or(until, |alarm| alarm.min(until));
             let count = (next - now).div_ceil(1 << self.shift);
-            if let Err(stop) = self.some(count) {
+            if let Err(stop) = self.some(count, watch) {
                 return stop;
             }
         }
     }
 
     /// At most `count` instructions, fewer if the alarm was changed or the processor had to wait.
-    fn some(&mut self, count: u64) -> Result<(), Stop> {
+    fn some<W: Watch>(&mut self, count: u64, watch: &mut W) -> Result<(), Stop> {
         self.end = self.instructions + count;
         while self.instructions < self.end {
             if self.look {
@@ -245,16 +262,17 @@ impl Machine {
                 self.interrupt();
             }
             self.instructions += 1;
-            match self.step() {
-                Ok(()) => {}
-                Err(Break::Exception(e)) => {
-                    if !e.counted {
-                        self.instructions -= 1;
+            if let Err(Trouble) = self.step(watch) {
+                match self.trouble.clone() {
+                    Break::Exception(e) => {
+                        if !e.counted {
+                            self.instructions -= 1;
+                        }
+                        self.trap(e.cause as u32, e.value);
                     }
-                    self.trap(e.cause as u32, e.value);
+                    Break::Stop(Stop::Time) => return Ok(()), // something changed about time
+                    Break::Stop(stop) => return Err(stop),
                 }
-                Err(Break::Stop(Stop::Time)) => return Ok(()), // something changed about time
-                Err(Break::Stop(stop)) => return Err(stop),
             }
         }
         Ok(())
@@ -302,38 +320,45 @@ impl Machine {
 
     // ------------------------------------------------------------------------------------------------------------ one step
 
-    fn fetch(&mut self) -> Result<Instruction, Exception> {
+    #[inline(always)]
+    fn fetch(&mut self) -> Result<Instruction, Trouble> {
         let pc = self.registers.pc;
-        let fault = |value| Exception { cause: Cause::FetchFault, value, counted: false };
-        let at = if pc & 1 == 0 { pc.wrapping_sub(RAM) / 2 } else { u32::MAX }; // odd only if like QEMU
-        let decoded = self.code.get(at as usize).copied();
-        if !self.registers.machine_mode {
-            if !self.protection.may_execute(pc, 2) {
-                return Err(fault(pc));
-            }
-            let length = decoded.map_or_else(|| if is_compressed(self.bus.peek_word(pc) as u16) { 2 } else { 4 }, |i| u32::from(i.length));
-            if length == 4 && !self.protection.may_execute(pc + 2, 2) {
-                return Err(fault(pc + 2));
-            }
-        }
-        match decoded {
-            Some(instruction) => Ok(instruction),
-            None if self.bus.is_ram(pc) => Ok(decode(self.bus.peek_word(pc))),
-            None => Err(fault(pc)),
+        let known = self.code.get((pc.wrapping_sub(RAM) / 2) as usize);
+        match known {
+            // An odd address is only possible if this is like QEMU.
+            Some(&i) if (self.registers.machine_mode || self.protection.may_execute_at(pc)) && pc & 1 == 0 => Ok(i),
+            _ => self.fetch_slowly(),
         }
     }
 
+    /// Near the border of what may be executed, outside of the program, or at an odd address.
+    #[cold]
+    #[inline(never)]
+    fn fetch_slowly(&mut self) -> Result<Instruction, Trouble> {
+        let pc = self.registers.pc;
+        let word = self.bus.peek_word(pc);
+        if !self.registers.machine_mode {
+            if !self.protection.may_execute(pc, 2) {
+                return Err(self.raise(Cause::FetchFault, pc, false));
+            }
+            if !is_compressed(word as u16) && !self.protection.may_execute(pc + 2, 2) {
+                return Err(self.raise(Cause::FetchFault, pc + 2, false));
+            }
+        }
+        if self.bus.is_ram(pc) { Ok(decode(word)) } else { Err(self.raise(Cause::FetchFault, pc, false)) }
+    }
+
     #[inline(always)]
-    fn step(&mut self) -> Result<(), Break> {
+    fn step<W: Watch>(&mut self, watch: &mut W) -> Result<(), Trouble> {
         let i = self.fetch()?;
         let pc = self.registers.pc;
         let after = pc.wrapping_add(u32::from(i.length));
         let x = &mut self.registers.x;
-        let (a, b, imm) = (x[i.rs1 as usize], x[i.rs2 as usize], i.imm as u32);
+        let (a, b, imm) = (x[i.rs1 as usize & 63], x[i.rs2 as usize & 63], i.imm as u32);
         let mut next = after;
         macro_rules! set {
             ($value:expr) => {
-                x[i.rd as usize] = $value
+                x[i.rd as usize & 63] = $value
             };
         }
         macro_rules! branch {
@@ -361,34 +386,34 @@ impl Machine {
             Op::Bltu => branch!(a < b),
             Op::Bgeu => branch!(a >= b),
             Op::Lb => {
-                let value = self.read::<1>(a.wrapping_add(imm))?;
-                self.registers.x[i.rd as usize] = value as i8 as u32;
+                let value = self.read::<1, W>(a.wrapping_add(imm), watch)?;
+                self.registers.x[i.rd as usize & 63] = value as i8 as u32;
             }
             Op::Lbu => {
-                let value = self.read::<1>(a.wrapping_add(imm))?;
-                self.registers.x[i.rd as usize] = value;
+                let value = self.read::<1, W>(a.wrapping_add(imm), watch)?;
+                self.registers.x[i.rd as usize & 63] = value;
             }
             Op::Lh => {
-                let value = self.read::<2>(a.wrapping_add(imm))?;
-                self.registers.x[i.rd as usize] = value as i16 as u32;
+                let value = self.read::<2, W>(a.wrapping_add(imm), watch)?;
+                self.registers.x[i.rd as usize & 63] = value as i16 as u32;
             }
             Op::Lhu => {
-                let value = self.read::<2>(a.wrapping_add(imm))?;
-                self.registers.x[i.rd as usize] = value;
+                let value = self.read::<2, W>(a.wrapping_add(imm), watch)?;
+                self.registers.x[i.rd as usize & 63] = value;
             }
             Op::Lw => {
-                let value = self.read::<4>(a.wrapping_add(imm))?;
-                self.registers.x[i.rd as usize] = value;
+                let value = self.read::<4, W>(a.wrapping_add(imm), watch)?;
+                self.registers.x[i.rd as usize & 63] = value;
             }
             Op::Sb | Op::Sh | Op::Sw => {
                 self.registers.pc = after;
                 let at = a.wrapping_add(imm);
                 let done = match i.op {
-                    Op::Sb => self.write::<1>(at, b),
-                    Op::Sh => self.write::<2>(at, b),
-                    _ => self.write::<4>(at, b),
+                    Op::Sb => self.write::<1, W>(at, b, watch),
+                    Op::Sh => self.write::<2, W>(at, b, watch),
+                    _ => self.write::<4, W>(at, b, watch),
                 };
-                if let Err(Break::Exception(_)) = done {
+                if done.is_err() && matches!(self.trouble, Break::Exception(_)) {
                     self.registers.pc = pc;
                 }
                 return done;
@@ -421,8 +446,8 @@ impl Machine {
             Op::Rem => set!(if b == 0 { a } else { (a as i32).wrapping_rem(b as i32) as u32 }),
             Op::Remu => set!(a.checked_rem(b).unwrap_or(a)),
             Op::Fence => {}
-            Op::Illegal => return Err(Exception { cause: Cause::Illegal, value: imm, counted: true }.into()),
-            _ => return self.special(i, after),
+            Op::Illegal => return Err(self.raise(Cause::Illegal, imm, true)),
+            _ => return self.special(i, after, watch),
         }
         self.registers.pc = next;
         Ok(())
@@ -431,20 +456,19 @@ impl Machine {
     /// The rare ones, kept out of the way.
     #[cold]
     #[inline(never)]
-    fn special(&mut self, i: Instruction, after: u32) -> Result<(), Break> {
+    fn special<W: Watch>(&mut self, i: Instruction, after: u32, watch: &mut W) -> Result<(), Trouble> {
         let (pc, machine) = (self.registers.pc, self.registers.machine_mode);
         let (a, b) = (self.registers.x[i.rs1 as usize], self.registers.x[i.rs2 as usize]);
         let word = self.bus.peek_word(pc);
-        let illegal = |counted| Exception { cause: Cause::Illegal, value: word, counted };
         match i.op {
             Op::Ecall => {
                 let cause = if machine { Cause::CallFromMachine } else { Cause::CallFromUser };
-                return Err(Exception { cause, value: 0, counted: true }.into());
+                return Err(self.raise(cause, 0, true));
             }
-            Op::Ebreak => return Err(Exception { cause: Cause::Breakpoint, value: pc, counted: true }.into()),
+            Op::Ebreak => return Err(self.raise(Cause::Breakpoint, pc, true)),
             Op::Mret => {
                 if !machine {
-                    return Err(illegal(false).into());
+                    return Err(self.raise(Cause::Illegal, word, false));
                 }
                 let r = &mut self.registers;
                 r.machine_mode = r.status & MPP != 0;
@@ -455,7 +479,7 @@ impl Machine {
             }
             Op::Wfi => {
                 if !machine {
-                    return Err(illegal(false).into());
+                    return Err(self.raise(Cause::Illegal, word, false));
                 }
                 self.registers.pc = after;
                 if self.like_qemu {
@@ -466,28 +490,28 @@ impl Machine {
                     return Ok(());
                 }
                 // The clock jumps to the next alarm.
-                let Some(alarm) = self.bus.clock.alarm else { return Err(Break::Stop(Stop::Idle)) };
+                let Some(alarm) = self.bus.clock.alarm else { return Err(self.stop(Stop::Idle)) };
                 self.waited += alarm.saturating_sub(self.nanoseconds());
-                return Err(Break::Stop(Stop::Time));
+                return Err(self.stop(Stop::Time));
             }
             Op::SfenceVma => {
                 if !machine {
-                    return Err(illegal(false).into());
+                    return Err(self.raise(Cause::Illegal, word, false));
                 }
             }
             Op::LrW => {
                 self.aligned(a, Cause::LoadMisaligned)?;
-                let value = self.read::<4>(a)?;
+                let value = self.read::<4, W>(a, watch)?;
                 self.registers.reserved = Some(a);
-                self.registers.x[i.rd as usize] = value;
+                self.registers.x[i.rd as usize & 63] = value;
             }
             Op::ScW => {
                 self.aligned(a, Cause::StoreMisaligned)?;
                 let held = self.registers.reserved.take() == Some(a);
                 if held {
-                    self.write::<4>(a, b)?;
+                    self.write::<4, W>(a, b, watch)?;
                 }
-                self.registers.x[i.rd as usize] = u32::from(!held);
+                self.registers.x[i.rd as usize & 63] = u32::from(!held);
             }
             Op::Csrrw | Op::Csrrs | Op::Csrrc | Op::Csrrwi | Op::Csrrsi | Op::Csrrci => {
                 let operand = if matches!(i.op, Op::Csrrw | Op::Csrrs | Op::Csrrc) { a } else { u32::from(i.rs1) };
@@ -495,7 +519,7 @@ impl Machine {
                 let replaces = matches!(i.op, Op::Csrrw | Op::Csrrwi);
                 let writes = replaces || i.rs1 != 0;
                 let old = if i.rd == NOWHERE && replaces { Some(0) } else { self.csr_read(number) };
-                let Some(old) = old else { return Err(illegal(false).into()) };
+                let Some(old) = old else { return Err(self.raise(Cause::Illegal, word, false)) };
                 if writes {
                     let new = match i.op {
                         Op::Csrrw | Op::Csrrwi => operand,
@@ -503,17 +527,17 @@ impl Machine {
                         _ => old & !operand,
                     };
                     if !self.csr_write(number, new) {
-                        return Err(illegal(false).into());
+                        return Err(self.raise(Cause::Illegal, word, false));
                     }
                 }
-                self.registers.x[i.rd as usize] = old;
+                self.registers.x[i.rd as usize & 63] = old;
             }
             _ => {
                 self.aligned(a, Cause::StoreMisaligned)?;
                 if !machine && !self.protection.may_write(a, 4) {
-                    return Err(Exception { cause: Cause::StoreFault, value: a, counted: false }.into());
+                    return Err(self.raise(Cause::StoreFault, a, false));
                 }
-                let old = self.read::<4>(a)?;
+                let old = self.read::<4, W>(a, watch)?;
                 let new = match i.op {
                     Op::AmoSwap => b,
                     Op::AmoAdd => old.wrapping_add(b),
@@ -525,8 +549,8 @@ impl Machine {
                     Op::AmoMinu => old.min(b),
                     _ => old.max(b),
                 };
-                self.write::<4>(a, new)?;
-                self.registers.x[i.rd as usize] = old;
+                self.write::<4, W>(a, new, watch)?;
+                self.registers.x[i.rd as usize & 63] = old;
             }
         }
         self.registers.pc = after;
@@ -550,30 +574,44 @@ impl Machine {
         count
     }
 
-    fn aligned(&self, address: u32, cause: Cause) -> Result<(), Exception> {
-        if address.is_multiple_of(4) { Ok(()) } else { Err(Exception { cause, value: address, counted: false }) }
+    fn aligned(&mut self, address: u32, cause: Cause) -> Result<(), Trouble> {
+        if address.is_multiple_of(4) { Ok(()) } else { Err(self.raise(cause, address, false)) }
+    }
+
+    #[cold]
+    fn raise(&mut self, cause: Cause, value: u32, counted: bool) -> Trouble {
+        self.trouble = Break::Exception(Exception { cause, value, counted });
+        Trouble
+    }
+
+    #[cold]
+    fn stop(&mut self, stop: Stop) -> Trouble {
+        self.trouble = Break::Stop(stop);
+        Trouble
     }
 
     // -------------------------------------------------------------------------------------------------------------- memory
 
     #[inline(always)]
-    fn read<const SIZE: u32>(&mut self, address: u32) -> Result<u32, Break> {
+    fn read<const SIZE: u32, W: Watch>(&mut self, address: u32, watch: &mut W) -> Result<u32, Trouble> {
         if !self.registers.machine_mode && !self.protection.may_read(address, SIZE) {
-            return Err(Exception { cause: Cause::LoadFault, value: address, counted: false }.into());
+            return Err(self.raise(Cause::LoadFault, address, false));
         }
         if let Some(value) = self.bus.ram_read::<SIZE>(address) {
+            watch.read(self.nanoseconds(), address, SIZE);
             return Ok(value);
         }
         let now = self.nanoseconds();
-        self.bus.device_read(address, now).ok_or(Break::Stop(Stop::Unmapped(address)))
+        self.bus.device_read(address, now).ok_or_else(|| self.stop(Stop::Unmapped(address)))
     }
 
     #[inline(always)]
-    fn write<const SIZE: u32>(&mut self, address: u32, value: u32) -> Result<(), Break> {
+    fn write<const SIZE: u32, W: Watch>(&mut self, address: u32, value: u32, watch: &mut W) -> Result<(), Trouble> {
         if !self.registers.machine_mode && !self.protection.may_write(address, SIZE) {
-            return Err(Exception { cause: Cause::StoreFault, value: address, counted: false }.into());
+            return Err(self.raise(Cause::StoreFault, address, false));
         }
         if self.bus.ram_write::<SIZE>(address, value) {
+            watch.write(self.nanoseconds(), address, SIZE);
             if (address.wrapping_sub(RAM) / 2) < self.code.len() as u32 {
                 self.code_changed(address);
             }
@@ -581,11 +619,11 @@ impl Machine {
         }
         let now = self.nanoseconds();
         match self.bus.device_write(address, value, now) {
-            None => Err(Break::Stop(Stop::Unmapped(address))),
-            Some(Some(status)) => Err(Break::Stop(Stop::Exit(status))),
+            None => Err(self.stop(Stop::Unmapped(address))),
+            Some(Some(status)) => Err(self.stop(Stop::Exit(status))),
             Some(None) => {
                 self.look = true;
-                Err(Break::Stop(Stop::Time)) // perhaps there is another alarm
+                Err(self.stop(Stop::Time)) // perhaps there is another alarm
             }
         }
     }

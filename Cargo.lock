@@ -3,5 +3,20 @@
 version = 4
 
 [[package]]
+name = "flight"
+version = "0.1.0"
+dependencies = [
+ "machine",
+]
+
+[[package]]
 name = "machine"
 version = "0.1.0"
+
+[[package]]
+name = "survey"
+version = "0.1.0"
+dependencies = [
+ "flight",
+ "machine",
+]

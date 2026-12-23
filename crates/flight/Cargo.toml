@@ -1,0 +1,13 @@
+[package]
+name = "flight"
+description = "The Mars lander of escapement: how to start it, where its memory is, and what its numbers mean"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+machine = { path = "../machine" }

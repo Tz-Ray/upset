@@ -1,6 +1,7 @@
 //! Memory and devices, at the addresses of QEMU's `virt` board.
 
 use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 
 pub const RAM: u32 = 0x8000_0000;
 /// A page far behind the program, in which whoever starts the machine can leave something for it.
@@ -18,7 +19,7 @@ pub fn clock_at(nanoseconds: u64) -> u64 {
     nanoseconds / 100
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Hash)]
 pub struct Clock {
     compare: u64,
     /// When the alarm rings, in nanoseconds; `None` if it has rung since it was set.
@@ -44,7 +45,7 @@ impl Clock {
 }
 
 /// The interrupt controller, for one processor in machine mode.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Hash)]
 pub struct Interrupts {
     priority: [u32; 96],
     enabled: [u32; 3],
@@ -124,13 +125,12 @@ impl Bus {
         }
     }
 
-    pub(crate) fn same_state(&self, other: &Bus) -> bool {
-        self.clock == other.clock
-            && self.interrupts == other.interrupts
-            && self.uart.input == other.uart.input
-            && (self.uart.enabled, self.uart.line, self.uart.scratch) == (other.uart.enabled, other.uart.line, other.uart.scratch)
-            && self.ram == other.ram
-            && self.notes == other.notes
+    /// All but the output, which has no influence on what comes next.
+    pub(crate) fn hash_state<H: Hasher>(&self, hasher: &mut H) {
+        (&self.clock, &self.interrupts, &self.uart.input).hash(hasher);
+        (self.uart.enabled, self.uart.line, self.uart.scratch).hash(hasher);
+        hasher.write(&self.ram);
+        hasher.write(&self.notes[..]);
     }
 
     /// The bytes at an address, if they are all in the RAM or on the page for notes.

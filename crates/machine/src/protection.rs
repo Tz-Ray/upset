@@ -4,6 +4,8 @@
 //! The entries are turned into stretches of memory whenever one changes. An access is then compared with the stretch that
 //! the last one was in, which is nearly always the right one.
 
+use std::hash::{Hash, Hasher};
+
 const READ: u8 = 1;
 const WRITE: u8 = 2;
 const EXECUTE: u8 = 4;
@@ -25,9 +27,9 @@ pub struct Protection {
     data: Stretch,
 }
 
-impl PartialEq for Protection {
-    fn eq(&self, other: &Self) -> bool {
-        self.config == other.config && self.address == other.address
+impl Hash for Protection {
+    fn hash<H: Hasher>(&self, hasher: &mut H) {
+        (self.config, self.address).hash(hasher);
     }
 }
 
@@ -127,7 +129,12 @@ impl Protection {
         self.may(address, size, WRITE)
     }
 
+    /// A quick look that sometimes says no although it is allowed.
     #[inline(always)]
+    pub fn may_execute_at(&self, address: u32) -> bool {
+        self.code.rights & EXECUTE != 0 && Self::holds(self.code, address, 4)
+    }
+
     pub fn may_execute(&mut self, address: u32, size: u32) -> bool {
         if !Self::holds(self.code, address, size) {
             self.code = self.find(address);
