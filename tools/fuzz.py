@@ -262,7 +262,7 @@ def main():
 
         def one(seed):
             run = make(seed)
-            # On a busy computer QEMU sometimes takes an interrupt one instruction earlier or later, so a landing may be repeated.
+            # QEMU itself sometimes takes an interrupt at another instruction, so a landing may be repeated.
             for attempt in range(tries):
                 theirs, ours = both(run, directory, seed)
                 if not args.lander:
@@ -272,7 +272,9 @@ def main():
             return seed, attempt, theirs, ours
 
         for seed, attempt, theirs, ours in pool.map(one, range(args.first, args.first + args.runs)):
-            again += attempt
+            if attempt:
+                again += 1
+                print(f"run {seed} took {attempt + 1} tries")
             if theirs == ours and ours[0] == 0:
                 traps += 0 if args.lander else (len(ours[1]) // 4 - END) // 4
                 continue
@@ -282,7 +284,7 @@ def main():
                 explain(theirs, ours)
                 narrow(make(seed), directory, seed)
     what = "landings" if args.lander else "streams"
-    print(f"{args.runs - different} of {args.runs} {what} are the same in QEMU and here" + (f", {again} after another try" if again else f", with {traps} traps"))
+    print(f"{args.runs - different} of {args.runs} {what} are the same in QEMU and here" + (f", {again} after more than one try" if again else f", with {traps} traps"))
     sys.exit(bool(different))
 
 
