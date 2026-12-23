@@ -18,7 +18,7 @@ pub fn likely(successes: usize, n: usize) -> (f64, f64) {
 }
 
 /// What a flip can do, from nothing to the worst.
-const EFFECTS: [&str; 5] = ["never read", "forgotten", "another way", "a task failed", "not landed"];
+const EFFECTS: [&str; 5] = ["never read", "forgotten", "left a trace", "a task failed", "not landed"];
 
 fn effect(trial: &Trial) -> usize {
     match trial.end {

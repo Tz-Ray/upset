@@ -1,0 +1,53 @@
+# The same as QEMU, byte for byte
+
+The machine in this repository was written from the RISC-V manuals and compared with QEMU 9.2.4 (`qemu-system-riscv32 -M virt -icount`),
+with [tools/fuzz.py](../tools/fuzz.py):
+
+- **Random instructions.** Each run is a stream of up to 1,500 random instructions under random memory protection. Arithmetic,
+  multiplication and division, loads, stores and atomic instructions, many of them at odd addresses, branches, compressed instructions,
+  and words that are none. Both machines have to report the same traps in the same order, each after the same number of instructions, and
+  end with the same registers and memory. When they do not, the tool looks for the one instruction that it takes.
+- **Whole landings** of the spacecraft, with flipped bits: hundreds of millions of instructions with interrupts, seven tasks and restarts
+  after failures. The reports that both print have to be the same.
+
+**100 000 of 100 000 random streams are the same in both**, with 13 253 997 traps, and so are 24 of 24 landings, one of them at the second
+attempt (see below). Both were flown on GitHub's machines, where [fuzz](../.github/workflows/fuzz.yml) can be started by hand; 2 000 other
+streams and 12 landings are compared with every change.
+
+## What the comparison found here
+
+The machine had flown seven landings exactly like QEMU before the random streams found these:
+
+1. The end of a protected stretch of memory was a border also where an entry with a lower number decides on both sides of it. Accesses
+   across it at odd addresses were refused.
+2. Machine mode was allowed everything. But an access that is only partly in the entry that decides about it fails in every mode.
+3. `sc.w` succeeded although the program itself had changed the value after `lr.w`. The manual allows that, and also what QEMU does: it
+   fails. Now this machine does the same.
+
+## What QEMU does in its own way
+
+With `like_qemu`, which only the comparison switches on, the machine does these as well:
+
+1. **It keeps the lowest bit of `mepc`** when a program writes one. The manual says that it is always 0. After a flipped bit there, QEMU
+   goes on at an odd address.
+2. **It counts instructions after `wfi` twice.** Instructions are translated in blocks and counted when a block begins. When the processor
+   waits in the middle, the rest of the block has been counted but not executed, and is counted again later.
+3. **A misaligned atomic instruction is a misaligned load** in `mcause`, not a misaligned store. And a misaligned `sc.w` just fails, unless
+   the address is that of the last `lr.w`.
+4. **It loses track in pages that memory protection splits.** Code in such a page is translated one instruction at a time. If such an
+   instruction fails, QEMU 9.2 does not find the block that it came from, so it cannot restore what belongs to it. That has three effects:
+   the instruction stays counted, an atomic instruction that may neither load nor store is reported as a load, and `mtval` holds a word from some earlier trap
+   when an instruction for a control register is refused. The comparison found these as three different riddles. The cause is known: the change
+   [accel/tcg: Call tcg_tb_insert() for one-insn TBs](https://github.com/qemu/qemu/commit/5313b1aaaccca99b2fe5a03fc6b3bfad65597b22) of January
+   2025 is in QEMU 10.0, but not in 9.2.4.
+
+One more thing is not the same between two runs of QEMU itself: about one landing in ten takes an interrupt at another instruction than
+the next run of the same landing, and from there on the reports differ. The reason is not known here. So the comparison flies a landing up
+to three times before it says that it is different. The random streams have no interrupts, and there twelve of twelve were the same twice.
+
+## What is not compared
+
+- Interrupts at random moments: only the landings have those, and only from the timer and by software.
+- Control registers beyond those that the kernel and the test programs use. Instructions that read others are refused here.
+- Instruction fetches that are refused occur in the landings, but not in the random streams.
+- Supervisor mode, virtual memory, floating point and vectors do not exist here.
