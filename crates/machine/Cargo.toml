@@ -1,0 +1,10 @@
+[package]
+name = "machine"
+description = "A RISC-V machine (RV32IMAC, machine and user mode, memory protection) that is exactly repeatable"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
