@@ -102,7 +102,11 @@ fn places(program: &Program) -> Places {
 
 /// Everything that radiation can hit, in the order in which the lander numbers it: the board, the registers, the memory.
 pub fn regions() -> Vec<Region> {
-    places(&Program::read(LANDER).expect("the lander is a program")).regions
+    regions_of(&Program::read(LANDER).expect("the lander is a program"))
+}
+
+pub fn regions_of(program: &Program) -> Vec<Region> {
+    places(program).regions
 }
 
 /// From addresses to the number of a byte, counted through all regions
@@ -138,14 +142,18 @@ pub fn address(regions: &[Region], mut byte: u32) -> Option<u32> {
 impl Flight {
     /// `gap`: mean time between two hits by radiation in microseconds, or 0 for none.
     pub fn new(seed: u32, defences: Defences, gap: u32, reports: bool) -> Flight {
-        let program = Program::read(LANDER).expect("the lander is a program");
+        Flight::of(&Program::read(LANDER).expect("the lander is a program"), seed, defences, gap, reports)
+    }
+
+    /// The same with another build of the lander
+    pub fn of(program: &Program, seed: u32, defences: Defences, gap: u32, reports: bool) -> Flight {
         let mut machine = Machine::new(MEMORY, SHIFT);
-        machine.load(&program).expect("the lander fits");
+        machine.load(program).expect("the lander fits");
         let options = u32::from(!reports) | u32::from(defences.restarts) << 1 | u32::from(defences.renewals) << 2;
         for (i, word) in [seed, gap, options].into_iter().enumerate() {
             assert!(machine.poke(ORDER + 4 * i as u32, &word.to_le_bytes()), "there is a page for notes");
         }
-        Flight { machine, outside: places(&program).outside, ended: None }
+        Flight { machine, outside: places(program).outside, ended: None }
     }
 
     /// Goes on up to this time and says how things are then.

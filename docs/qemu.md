@@ -45,6 +45,29 @@ One more thing is not the same between two runs of QEMU itself: about one landin
 the next run of the same landing, and from there on the reports differ. The reason is not known here. So the comparison flies a landing up
 to three times before it says that it is different. The random streams have no interrupts, and there twelve of twelve were the same twice.
 
+## A thousand landings in a storm
+
+Escapement's [radiation experiment](https://github.com/Tz-Ray/escapement/tree/main/demo/lander) was flown in QEMU, 50 landings for each of
+six rates and four sets of defences. [storm](../.github/workflows/storm.yml) flies the same ones here. **1,177 of 1,200 flights had the same
+fate in both.** How many landed, first in QEMU and then here:
+
+| Flips a second | No defence | Restarts | Renewals | Both |
+|---|---|---|---|---|
+| 1 | 28, 28 | 42, 42 | 46, 46 | 50, 50 |
+| 10 | 0, 0 | 11, 10 | 25, 25 | 49, 49 |
+| 100 | 0, 0 | 2, 1 | 0, 0 | 49, 49 |
+| 300 | 0, 0 | 11, 11 | 0, 0 | 48, 48 |
+| 1,000 | 0, 0 | 16, 17 | 0, 0 | 45, 43 |
+| 3,000 | 0, 0 | 1, 0 | 0, 0 | 4, 5 |
+
+This says less than it seems to: in 9 of the 24 cells nobody lands in either, so there it would be hard to disagree. All 23 differences are in flights
+with restarts, 9 of them in one cell (1,000 flips a second, restarts only). There, hundreds of tasks fail and begin again in each flight, and
+one interrupt that comes an instruction later is enough for another ending. About one landing in ten also differs between two runs of QEMU.
+
+**One flight never ended, in neither machine:** seed 47 with 3,000 flips a second and restarts. Here one can look inside. After 30.65 seconds the
+world itself was stopped, which is a task too. The supervisor had the right to stop any task, and had just gone on with a flipped bit in a
+number of a task. Escapement now gives that right for a list of tasks. The programs and the table here are from before that.
+
 ## What is not compared
 
 - Interrupts at random moments: only the landings have those, and only from the timer and by software.

@@ -11,3 +11,4 @@ workspace = true
 
 [dependencies]
 flight = { path = "../flight" }
+machine = { path = "../machine" }
