@@ -11,8 +11,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const MICROSECOND: u64 = 1000;
-/// Where the saved registers of a task have its program counter
-const PC: u32 = 124;
+/// Where the saved registers of a task have its program counter: in the place of x0, which is always 0
+const PC: u32 = 0;
 
 struct Options {
     flights: u32,
