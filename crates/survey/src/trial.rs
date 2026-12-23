@@ -1,7 +1,7 @@
 //! Flies on with a flipped bit, next to the flight without it.
 
 use crate::access::{Hit, Shot};
-use flight::{Flight, Outcome, Region};
+use flight::{Flight, Outcome, Region, address};
 use machine::Stop;
 
 /// The states of the two flights are compared this often.
@@ -60,7 +60,7 @@ pub fn fly_all(mut flight: Flight, reference: &Reference, hits: Vec<Hit>, region
         let stop = flight.machine.run(hit.read - INSTRUCTION);
         assert_eq!((stop, flight.machine.nanoseconds()), (Stop::Time, hit.read - INSTRUCTION), "the same flight goes another way");
         let mut copy = flight.clone();
-        assert!(copy.machine.flip(address(regions, hit.shot.byte), hit.shot.bit), "there is no such byte");
+        assert!(copy.machine.flip(address(regions, hit.shot.byte).expect("shots go to these bytes"), hit.shot.bit), "there is no such byte");
         trials.push(fly(copy, reference, hit, undisturbed));
     }
     trials
@@ -80,14 +80,4 @@ fn fly(mut flight: Flight, reference: &Reference, hit: Hit, undisturbed: f64) ->
         }
     }
     unreachable!("every flight ends")
-}
-
-pub fn address(regions: &[Region], mut byte: u32) -> u32 {
-    for r in regions {
-        if byte < r.size {
-            return r.address + byte;
-        }
-        byte -= r.size;
-    }
-    panic!("there is no such byte")
 }

@@ -1,6 +1,6 @@
 //! Runs a program as `qemu-system-riscv32 -M virt -icount shift=N,sleep=off` would, with its quirks, and prints what it prints.
 //!
-//!     run PROGRAM.elf [SHIFT [ADDRESS=WORD ...]]
+//!     run PROGRAM.elf [SHIFT [ADDRESS=WORD or ADDRESS=@FILE ...]]
 //!
 //! With `TRAPS=FILE` in the environment, writes every interrupt and exception to that file.
 
@@ -19,8 +19,12 @@ fn main() {
     machine.like_qemu = true;
     machine.load(&Program::read(&file).expect("a program")).expect("it fits");
     for note in args.iter().skip(2) {
-        let (address, word) = note.split_once('=').expect("ADDRESS=WORD");
-        machine.bus.ram_mut(number(address), 4).expect("memory").copy_from_slice(&number(word).to_le_bytes());
+        let (address, what) = note.split_once('=').expect("ADDRESS=WORD or ADDRESS=@FILE");
+        let bytes = match what.strip_prefix('@') {
+            Some(path) => std::fs::read(path).expect("the file can be read"),
+            None => number(what).to_le_bytes().to_vec(),
+        };
+        assert!(machine.poke(number(address), &bytes), "there is no memory at {address}");
     }
     let traps = std::env::var_os("TRAPS");
     machine.log = traps.as_ref().map(|_| Vec::new());

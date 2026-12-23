@@ -101,7 +101,8 @@ struct Registers {
     x: [u32; 64],
     pc: u32,
     machine_mode: bool,
-    reserved: Option<u32>,
+    /// Address and value of the last lr.w, until the next sc.w
+    reserved: Option<(u32, u32)>,
     status: u32,
     enabled: u32, // mie
     vector: u32,
@@ -145,6 +146,12 @@ pub struct Machine {
     ///
     /// - The lowest bit of mepc is always 0, but QEMU keeps what is written, and then returns to an odd address.
     /// - QEMU counts too many instructions when the processor waits, see [`Machine::rest_of_block`].
+    /// - An atomic instruction at an odd address is a misaligned store, but QEMU calls it a misaligned load.
+    /// - A misaligned sc.w is an exception, but QEMU just lets it fail.
+    /// - An instruction that fails is not counted, but QEMU counts some, see [`Machine::alone`]. If such a one is atomic and may
+    ///   not even load, QEMU reports that and not the store.
+    ///
+    /// docs/qemu.md tells more about these.
     pub like_qemu: bool,
     /// Every trap is added here, if there is a list.
     pub log: Option<Vec<Trap>>,
@@ -265,7 +272,7 @@ impl Machine {
             if let Err(Trouble) = self.step(watch) {
                 match self.trouble.clone() {
                     Break::Exception(e) => {
-                        if !e.counted {
+                        if !e.counted && !(self.like_qemu && e.cause != Cause::FetchFault && self.alone(self.registers.pc)) {
                             self.instructions -= 1;
                         }
                         self.trap(e.cause as u32, e.value);
@@ -438,9 +445,9 @@ impl Machine {
             Op::Or => set!(a | b),
             Op::And => set!(a & b),
             Op::Mul => set!(a.wrapping_mul(b)),
-            Op::Mulh => set!((i64::from(a as i32) * i64::from(b as i32) >> 32) as u32),
-            Op::Mulhsu => set!((i64::from(a as i32) * i64::from(b) >> 32) as u32),
-            Op::Mulhu => set!((u64::from(a) * u64::from(b) >> 32) as u32),
+            Op::Mulh => set!(((i64::from(a as i32) * i64::from(b as i32)) >> 32) as u32),
+            Op::Mulhsu => set!(((i64::from(a as i32) * i64::from(b)) >> 32) as u32),
+            Op::Mulhu => set!(((u64::from(a) * u64::from(b)) >> 32) as u32),
             Op::Div => set!(if b == 0 { u32::MAX } else { (a as i32).wrapping_div(b as i32) as u32 }),
             Op::Divu => set!(a.checked_div(b).unwrap_or(u32::MAX)),
             Op::Rem => set!(if b == 0 { a } else { (a as i32).wrapping_rem(b as i32) as u32 }),
@@ -502,12 +509,21 @@ impl Machine {
             Op::LrW => {
                 self.aligned(a, Cause::LoadMisaligned)?;
                 let value = self.read::<4, W>(a, watch)?;
-                self.registers.reserved = Some(a);
+                self.registers.reserved = Some((a, value));
                 self.registers.x[i.rd as usize & 63] = value;
             }
             Op::ScW => {
-                self.aligned(a, Cause::StoreMisaligned)?;
-                let held = self.registers.reserved.take() == Some(a);
+                if !self.like_qemu {
+                    self.aligned(a, Cause::StoreMisaligned)?;
+                }
+                // It may also fail for other reasons than a store from outside. Here it does when the value is another one.
+                let held = match self.registers.reserved.take() {
+                    Some((address, value)) if address == a => {
+                        self.may_change(pc, a)?;
+                        self.read::<4, W>(a, watch)? == value
+                    }
+                    _ => false,
+                };
                 if held {
                     self.write::<4, W>(a, b, watch)?;
                 }
@@ -533,10 +549,8 @@ impl Machine {
                 self.registers.x[i.rd as usize & 63] = old;
             }
             _ => {
-                self.aligned(a, Cause::StoreMisaligned)?;
-                if !machine && !self.protection.may_write(a, 4) {
-                    return Err(self.raise(Cause::StoreFault, a, false));
-                }
+                self.aligned(a, if self.like_qemu { Cause::LoadMisaligned } else { Cause::StoreMisaligned })?;
+                self.may_change(pc, a)?;
                 let old = self.read::<4, W>(a, watch)?;
                 let new = match i.op {
                     Op::AmoSwap => b,
@@ -574,6 +588,23 @@ impl Machine {
         count
     }
 
+    /// Whether QEMU translates the instruction there alone, because memory protection splits a page that it is on. It cannot tell
+    /// later where in the program such a block is from. So if it fails, it stays counted, and see `like_qemu`.
+    #[cold]
+    fn alone(&mut self, pc: u32) -> bool {
+        let last = if is_compressed(self.bus.peek_word(pc) as u16) { pc + 1 } else { pc + 3 };
+        self.protection.splits_page(pc) || self.protection.splits_page(last)
+    }
+
+    /// An atomic instruction that may not do what it wants is a matter of storing.
+    fn may_change(&mut self, pc: u32, address: u32) -> Result<(), Trouble> {
+        if self.registers.machine_mode || self.protection.may_write(address, 4) {
+            return Ok(());
+        }
+        let blames_load = self.like_qemu && !self.protection.may_read(address, 4) && self.alone(pc);
+        Err(self.raise(if blames_load { Cause::LoadFault } else { Cause::StoreFault }, address, false))
+    }
+
     fn aligned(&mut self, address: u32, cause: Cause) -> Result<(), Trouble> {
         if address.is_multiple_of(4) { Ok(()) } else { Err(self.raise(cause, address, false)) }
     }
@@ -594,8 +625,10 @@ impl Machine {
 
     #[inline(always)]
     fn read<const SIZE: u32, W: Watch>(&mut self, address: u32, watch: &mut W) -> Result<u32, Trouble> {
-        if !self.registers.machine_mode && !self.protection.may_read(address, SIZE) {
-            return Err(self.raise(Cause::LoadFault, address, false));
+        let machine = self.registers.machine_mode;
+        let doubt = if machine { !address.is_multiple_of(SIZE) } else { !self.protection.may_read(address, SIZE) };
+        if doubt && let Some(at) = self.protection.refuses(address, SIZE, protection::READ, machine) {
+            return Err(self.raise(Cause::LoadFault, at, false));
         }
         if let Some(value) = self.bus.ram_read::<SIZE>(address) {
             watch.read(self.nanoseconds(), address, SIZE);
@@ -607,8 +640,10 @@ impl Machine {
 
     #[inline(always)]
     fn write<const SIZE: u32, W: Watch>(&mut self, address: u32, value: u32, watch: &mut W) -> Result<(), Trouble> {
-        if !self.registers.machine_mode && !self.protection.may_write(address, SIZE) {
-            return Err(self.raise(Cause::StoreFault, address, false));
+        let machine = self.registers.machine_mode;
+        let doubt = if machine { !address.is_multiple_of(SIZE) } else { !self.protection.may_write(address, SIZE) };
+        if doubt && let Some(at) = self.protection.refuses(address, SIZE, protection::WRITE, machine) {
+            return Err(self.raise(Cause::StoreFault, at, false));
         }
         if self.bus.ram_write::<SIZE>(address, value) {
             watch.write(self.nanoseconds(), address, SIZE);
@@ -628,7 +663,19 @@ impl Machine {
         }
     }
 
-    /// Changes a byte from outside, as radiation does.
+    /// Changes the memory from outside. False if there is not that much.
+    pub fn poke(&mut self, address: u32, bytes: &[u8]) -> bool {
+        let Some(place) = self.bus.ram_mut(address, bytes.len()) else { return false };
+        place.copy_from_slice(bytes);
+        for at in (address..).take(bytes.len()).step_by(4) {
+            if (at.wrapping_sub(RAM) / 2) < self.code.len() as u32 {
+                self.code_changed(at);
+            }
+        }
+        true
+    }
+
+    /// Changes a bit from outside, as radiation does.
     pub fn flip(&mut self, address: u32, bit: u32) -> bool {
         let Some(byte) = self.bus.ram_mut(address, 1) else { return false };
         byte[0] ^= 1 << (bit & 7);

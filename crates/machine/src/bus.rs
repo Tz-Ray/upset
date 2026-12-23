@@ -143,7 +143,7 @@ impl Bus {
         self.notes.get(at..at.checked_add(size)?)
     }
 
-    pub fn ram_mut(&mut self, address: u32, size: usize) -> Option<&mut [u8]> {
+    pub(crate) fn ram_mut(&mut self, address: u32, size: usize) -> Option<&mut [u8]> {
         let at = address.wrapping_sub(RAM) as usize;
         if at < self.ram.len() {
             return self.ram.get_mut(at..at.checked_add(size)?);

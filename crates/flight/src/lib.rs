@@ -1,7 +1,7 @@
 //! The lander of [escapement](https://github.com/Tz-Ray/escapement), a real-time kernel with a Mars landing as a demonstration:
 //! how to start it, where its memory is, and what its numbers mean. The program itself is in `programs/lander.elf`.
 
-use machine::{Machine, Stop, elf::Program};
+use machine::{Machine, RAM, Stop, elf::Program};
 
 pub const LANDER: &[u8] = include_bytes!("../../../programs/lander.elf");
 
@@ -105,6 +105,36 @@ pub fn regions() -> Vec<Region> {
     places(&Program::read(LANDER).expect("the lander is a program")).regions
 }
 
+/// From addresses to the number of a byte, counted through all regions
+#[derive(Clone)]
+pub struct Bytes(Vec<u16>);
+
+impl Bytes {
+    pub fn new(regions: &[Region]) -> Bytes {
+        let mut numbers = vec![u16::MAX; MEMORY];
+        for (number, address) in (0..).zip(regions.iter().flat_map(|r| r.address..r.address + r.size)) {
+            numbers[(address - RAM) as usize] = number;
+        }
+        Bytes(numbers)
+    }
+
+    #[inline]
+    pub fn number(&self, address: u32) -> Option<usize> {
+        self.0.get(address.wrapping_sub(RAM) as usize).filter(|n| **n != u16::MAX).map(|n| usize::from(*n))
+    }
+}
+
+/// The address of a byte that is counted through all regions
+pub fn address(regions: &[Region], mut byte: u32) -> Option<u32> {
+    for r in regions {
+        if byte < r.size {
+            return Some(r.address + byte);
+        }
+        byte -= r.size;
+    }
+    None
+}
+
 impl Flight {
     /// `gap`: mean time between two hits by radiation in microseconds, or 0 for none.
     pub fn new(seed: u32, defences: Defences, gap: u32, reports: bool) -> Flight {
@@ -113,7 +143,7 @@ impl Flight {
         machine.load(&program).expect("the lander fits");
         let options = u32::from(!reports) | u32::from(defences.restarts) << 1 | u32::from(defences.renewals) << 2;
         for (i, word) in [seed, gap, options].into_iter().enumerate() {
-            machine.bus.ram_mut(ORDER + 4 * i as u32, 4).expect("there is a page for notes").copy_from_slice(&word.to_le_bytes());
+            assert!(machine.poke(ORDER + 4 * i as u32, &word.to_le_bytes()), "there is a page for notes");
         }
         Flight { machine, outside: places(&program).outside, ended: None }
     }
@@ -177,6 +207,11 @@ mod tests {
         let regions = regions();
         assert_eq!(regions.len(), 13);
         assert_eq!(regions.iter().map(|r| r.size).sum::<u32>(), 7168);
+        let bytes = Bytes::new(&regions);
+        for byte in 0..7168 {
+            assert_eq!(bytes.number(address(&regions, byte).unwrap()), Some(byte as usize));
+        }
+        assert_eq!((address(&regions, 7168), bytes.number(RAM), bytes.number(0), bytes.number(u32::MAX)), (None, None, None, None));
     }
 
     #[test]

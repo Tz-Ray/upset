@@ -1,14 +1,16 @@
-//! Physical memory protection: what a program in user mode may touch. Machine mode may touch everything, because locked entries
-//! are not supported.
+//! Physical memory protection: what a program in user mode may touch. Locked entries are not supported, so that they do not limit
+//! machine mode, except in one way: the entry that decides has to be about all bytes of an access. One that is only partly in it
+//! fails in every mode.
 //!
 //! The entries are turned into stretches of memory whenever one changes. An access is then compared with the stretch that
 //! the last one was in, which is nearly always the right one.
 
 use std::hash::{Hash, Hasher};
 
-const READ: u8 = 1;
-const WRITE: u8 = 2;
+pub const READ: u8 = 1;
+pub const WRITE: u8 = 2;
 const EXECUTE: u8 = 4;
+const PAGE: u32 = 4096;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Stretch {
@@ -21,7 +23,8 @@ struct Stretch {
 pub struct Protection {
     config: [u8; 16],
     address: [u32; 16],
-    /// Sorted, without gaps, from the first to the last address there is. Empty after a change.
+    /// Sorted, without gaps, from the first to the last address there is. The same entry decides, or none, about all of a stretch,
+    /// and another one about the next. Empty after a change.
     stretches: Vec<Stretch>,
     code: Stretch,
     data: Stretch,
@@ -81,15 +84,20 @@ impl Protection {
 
     fn rebuild(&mut self) {
         let top = u64::from(u32::MAX);
-        let ranges: Vec<_> = (0..16).filter_map(|e| self.range(e).map(|r| (r, self.config[e] & 7))).collect();
+        let ranges: Vec<_> = (0..16).filter_map(|e| self.range(e).map(|r| (r, e))).collect();
         let mut borders: Vec<u64> = ranges.iter().flat_map(|((a, b), _)| [*a, b + 1]).chain([0]).filter(|b| *b <= top).collect();
+        let mut before = None;
         borders.sort_unstable();
         borders.dedup();
         for (i, &first) in borders.iter().enumerate() {
             let last = borders.get(i + 1).map_or(top, |next| next - 1);
             // The entry with the lowest number decides. Without one, a user has no rights.
-            let rights = ranges.iter().find(|((a, b), _)| (*a..=*b).contains(&first)).map_or(0, |(_, rights)| *rights);
-            self.stretches.push(Stretch { first: first as u32, last: last as u32, rights });
+            let entry = ranges.iter().find(|((a, b), _)| (*a..=*b).contains(&first)).map(|(_, entry)| *entry);
+            match self.stretches.last_mut() {
+                Some(stretch) if entry == before => stretch.last = last as u32,
+                _ => self.stretches.push(Stretch { first: first as u32, last: last as u32, rights: entry.map_or(0, |e| self.config[e] & 7) }),
+            }
+            before = entry;
         }
     }
 
@@ -117,6 +125,23 @@ impl Protection {
             }
         }
         self.data.rights & right != 0
+    }
+
+    /// A closer look at an access that `may_read` or `may_write` does not allow, or that machine mode makes at an odd address. Over
+    /// the end of a page it counts as two. Where it is refused, if it is.
+    #[cold]
+    pub fn refuses(&mut self, address: u32, size: u32, right: u8, machine: bool) -> Option<u32> {
+        let here = size.min(PAGE - address % PAGE);
+        let parts = [(address, here), (address.wrapping_add(here), size - here)];
+        parts.into_iter().filter(|(_, size)| *size > 0).map(|(at, size)| (at, size, self.find(at))).find_map(|(at, size, stretch)| {
+            let fine = Self::holds(stretch, at, size) && (machine || stretch.rights & right != 0);
+            (!fine).then_some(at)
+        })
+    }
+
+    /// Whether different entries decide about the page that this address is on.
+    pub fn splits_page(&mut self, address: u32) -> bool {
+        !Self::holds(self.find(address), address & !(PAGE - 1), PAGE)
     }
 
     #[inline(always)]
@@ -185,6 +210,20 @@ mod tests {
         assert!(p.may_read(0x8000_8ffc, 4) && !p.may_write(0x8000_8ffc, 4));
         assert!(!p.may_read(0x8000_8ffe, 4), "over the border of two entries");
         assert!(p.may_read(0x100, 4) && !p.may_read(0x104, 1) && !p.may_read(0x0ff, 1));
+    }
+
+    #[test]
+    fn a_border_counts_only_where_another_entry_decides() {
+        let napot = |base: u32, size: u32| base >> 2 | ((size >> 3) - 1);
+        let all = READ | WRITE;
+        let mut p = with(&[(0x10 | READ, 0x8000_8100 >> 2), (0x18 | all, napot(0x8000_8000, 4096)), (0x10, 0x8000_8200 >> 2)]);
+        assert!(p.may_write(0x8000_81ff, 4), "the third entry begins here, but the second one decides");
+        assert!(!p.may_read(0x8000_80ff, 4), "from the second into the first, although both allow it");
+        assert_eq!(p.refuses(0x8000_81ff, 4, READ, true), None);
+        assert_eq!(p.refuses(0x8000_80ff, 4, READ, true), Some(0x8000_80ff), "machine mode, too");
+        assert_eq!(p.refuses(0x8000_8fff, 2, READ, true), None, "one byte on each page");
+        assert_eq!(p.refuses(0x8000_8fff, 2, READ, false), Some(0x8000_9000), "and the second one is refused");
+        assert!(p.splits_page(0x8000_8800) && !p.splits_page(0x8000_9000));
     }
 
     #[test]

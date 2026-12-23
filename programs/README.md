@@ -1,0 +1,6 @@
+# Programs for the machine
+
+| | |
+|---|---|
+| `lander.elf` | The lander of [escapement](https://github.com/Tz-Ray/escapement), a real-time kernel with a Mars landing as a demonstration, for rv32: `make lander`, then `llvm-strip --strip-debug`. Its [README](https://github.com/Tz-Ray/escapement/tree/main/demo/lander) says what it does. |
+| `fuzz.elf` | Built from [fuzz.S](fuzz.S), for [tools/fuzz.py](../tools/fuzz.py): `clang --target=riscv32 -march=rv32imac_zicsr -c fuzz.S && ld.lld -N -Ttext=0x80000000 --build-id=none fuzz.o -o fuzz.elf` |
