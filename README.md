@@ -1,5 +1,7 @@
 # upset
 
+**[Flip a bit yourself, in the browser](https://tz-ray.github.io/upset/)**
+
 Radiation in space flips bits in memory. Engineers call that a *single-event upset*. This is a page on which you do it yourself:
 six tasks land a spacecraft on Mars, all 57 344 bits of their memory are on the screen, and you click one.
 
