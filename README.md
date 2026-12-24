@@ -57,6 +57,27 @@ until all of the machine is again as if nothing had happened, or until the landi
 - **With both defences, no flip moved the landing by a centimetre.** The other three rows have flights that land up to 2 m further away.
 - **What is forgotten is forgotten soon,** half of it within 8 ms.
 
+**Is a neural network a sturdier pilot than formulas?** No, and not a worse one either. The same survey with the network at the controls,
+again 20 000 flips for each set of defences, and in how many of them the landing failed:
+
+| Pilot | none | restarts | renewals | both |
+|---|---|---|---|---|
+| formulas | 244 | 97 | 28 | **0** |
+| network | 264 | 97 | 30 | **0** |
+
+The two programs come from two versions of the kernel, so they differ in a little more than the pilot. Of the 264
+failures, 257 began in the registers again, and the other 7 in the memory of *guidance*, where the 66 bytes of weights are. To see more of
+those, `survey --pilot weights` hits nothing else. Of 2 400 flips in six landings without defences, 142 ended the landing:
+
+| Bit of the weight | 7 (the sign) | 6 | 5 | 4 | 3 to 0 |
+|---|---|---|---|---|---|
+| hit | 291 | 299 | 301 | 301 | 1 208 |
+| landing failed | 60 | 42 | 33 | 7 | 0 |
+
+The lower half of every weight could be wrong and the lander would not notice. And 95 of the 142 were in the constants, the one number of each
+neuron that no input is multiplied with: they are 10 of the 66 weights. With both defences, every round begins with fresh weights. Then only 11
+of 2 400 flips were read at all, and all landings succeeded.
+
 **Does one flip at a time tell what many do?** Escapement has [an experiment](https://github.com/Tz-Ray/escapement/tree/main/demo/lander)
 with hundreds of flips in each landing, flown in QEMU. If every flip had the chance from the table above to end the landing, and none
 knew of the others, then of 50 landings this many would succeed:
