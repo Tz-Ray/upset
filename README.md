@@ -74,7 +74,7 @@ those, `survey --pilot weights` hits nothing else. Of 2 400 flips in six landing
 | hit | 291 | 299 | 301 | 301 | 1 208 |
 | landing failed | 60 | 42 | 33 | 7 | 0 |
 
-The lower half of every weight could be wrong and the lander would not notice. And 95 of the 142 were in the constants, the one number of each
+None of the 1 208 flips in the lower half of a weight cost the landing. And 95 of the 142 were in the constants, the one number of each
 neuron that no input is multiplied with: they are 10 of the 66 weights. With both defences, every round begins with fresh weights. Then only 11
 of 2 400 flips were read at all, and all landings succeeded.
 
