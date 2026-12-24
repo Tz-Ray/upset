@@ -1,9 +1,34 @@
 //! The lander of [escapement](https://github.com/Tz-Ray/escapement), a real-time kernel with a Mars landing as a demonstration:
-//! how to start it, where its memory is, and what its numbers mean. The program itself is in `programs/lander.elf`.
+//! how to start it, where its memory is, and what its numbers mean. The programs are in `programs/`, one for each [`Pilot`].
 
 use machine::{Machine, RAM, Stop, elf::Program};
 
 pub const LANDER: &[u8] = include_bytes!("../../../programs/lander.elf");
+const BRAIN: &[u8] = include_bytes!("../../../programs/lander-brain.elf");
+
+/// Who decides when to brake and which way to lean
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pilot {
+    #[default]
+    Formulas,
+    /// A neural network of eight neurons, which learned it in [greenhorn](https://github.com/Tz-Ray/greenhorn). Its [`WEIGHTS`] are in the
+    /// memory of *guidance*.
+    Network,
+}
+
+/// Where the weights of the network are, counted through all regions: 8 rows of 6 and 2 rows of 9, one byte each. The stack of
+/// *guidance* is below them.
+pub const WEIGHTS: std::ops::Range<u32> = 5040..5040 + 8 * 6 + 2 * 9;
+
+impl Pilot {
+    pub fn program(self) -> Program {
+        let image = match self {
+            Pilot::Formulas => LANDER,
+            Pilot::Network => BRAIN,
+        };
+        Program::read(image).expect("the lander is a program")
+    }
+}
 
 /// An instruction takes 64 ns, so there are 15.6 million a second.
 const SHIFT: u32 = 6;
@@ -101,8 +126,8 @@ fn places(program: &Program) -> Places {
 }
 
 /// Everything that radiation can hit, in the order in which the lander numbers it: the board, the registers, the memory.
-pub fn regions() -> Vec<Region> {
-    regions_of(&Program::read(LANDER).expect("the lander is a program"))
+pub fn regions(pilot: Pilot) -> Vec<Region> {
+    regions_of(&pilot.program())
 }
 
 pub fn regions_of(program: &Program) -> Vec<Region> {
@@ -141,11 +166,11 @@ pub fn address(regions: &[Region], mut byte: u32) -> Option<u32> {
 
 impl Flight {
     /// `gap`: mean time between two hits by radiation in microseconds, or 0 for none.
-    pub fn new(seed: u32, defences: Defences, gap: u32, reports: bool) -> Flight {
-        Flight::of(&Program::read(LANDER).expect("the lander is a program"), seed, defences, gap, reports)
+    pub fn new(pilot: Pilot, seed: u32, defences: Defences, gap: u32, reports: bool) -> Flight {
+        Flight::of(&pilot.program(), seed, defences, gap, reports)
     }
 
-    /// The same with another build of the lander
+    /// The same with any build of the lander
     pub fn of(program: &Program, seed: u32, defences: Defences, gap: u32, reports: bool) -> Flight {
         let mut machine = Machine::new(MEMORY, SHIFT);
         machine.load(program).expect("the lander fits");
@@ -212,8 +237,10 @@ mod tests {
 
     #[test]
     fn regions_are_7_kb() {
-        let regions = regions();
+        let regions = regions(Pilot::Formulas);
         assert_eq!(regions.len(), 13);
+        // The page describes them only once.
+        assert!(regions.iter().zip(self::regions(Pilot::Network)).all(|(a, b)| (a.name, a.kind, a.size) == (b.name, b.kind, b.size)));
         assert_eq!(regions.iter().map(|r| r.size).sum::<u32>(), 7168);
         let bytes = Bytes::new(&regions);
         for byte in 0..7168 {
@@ -223,8 +250,23 @@ mod tests {
     }
 
     #[test]
+    fn the_weights_are_where_guidance_has_its_memory() {
+        let regions = regions(Pilot::Network);
+        let first = address(&regions, WEIGHTS.start).unwrap();
+        assert!(regions.iter().any(|r| (r.name, r.kind, r.address) == ("guidance", Kind::Memory, first - 944)));
+        let mut flight = Flight::new(Pilot::Network, 1, Defences::default(), 0, false);
+        flight.run(1000);
+        let weights: Vec<i8> = flight.machine.bus.ram(first, WEIGHTS.len()).unwrap().iter().map(|w| *w as i8).collect();
+        // From pilot.c of the lander
+        assert_eq!(weights[..6], [93, 91, -38, -46, -3, 2]);
+        assert_eq!(weights[48..57], [32, -55, 41, 15, -70, -30, 45, -5, 0]);
+        assert_eq!(weights[57..], [-19, 6, -13, 8, 9, -5, -15, -12, 0]);
+        assert_eq!(flight.run(u64::MAX / MILLISECOND), Outcome::Landed);
+    }
+
+    #[test]
     fn lands_and_the_report_says_the_same() {
-        let mut flight = Flight::new(1, Defences::ALL[3].1, 0, false);
+        let mut flight = Flight::new(Pilot::Formulas, 1, Defences::ALL[3].1, 0, false);
         assert_eq!(flight.run(5_000), Outcome::Flying);
         let craft = flight.craft();
         assert!(craft.y > 100.0 && craft.vy < 0.0, "{craft:?}");

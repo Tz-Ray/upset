@@ -26,7 +26,7 @@ export interface Craft {
 interface Machine {
     readonly memory: WebAssembly.Memory;
     contents(which: number): number;
-    start(seed: number, restarts: number, renewals: number): void;
+    start(seed: number, network: number, restarts: number, renewals: number): void;
     advance(nanoseconds: number): void;
     back(nanoseconds: number): void;
     time(): number;
@@ -64,8 +64,9 @@ export class Pair {
         return new Pair((await WebAssembly.instantiate(machine)).instance);
     }
 
-    start(seed: number, restarts: boolean, renewals: boolean): void {
-        this.#wasm.start(seed, Number(restarts), Number(renewals));
+    /** `network`: eight neurons fly instead of formulas. */
+    start(seed: number, network: boolean, restarts: boolean, renewals: boolean): void {
+        this.#wasm.start(seed, Number(network), Number(restarts), Number(renewals));
     }
 
     /** Since the beginning, in nanoseconds */

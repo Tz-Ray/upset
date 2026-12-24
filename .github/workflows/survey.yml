@@ -5,6 +5,7 @@ on:
     inputs:
       seeds: { description: Landings for each of the four defences, default: "10" }
       shots: { description: Flipped bits in each landing, default: "2000" }
+      pilot: { description: "Who flies: formulas, network, or weights to hit only those of the network", default: formulas }
 
 permissions:
   contents: read
@@ -20,10 +21,11 @@ jobs:
     env:
       SEEDS: ${{ inputs.seeds }}
       SHOTS: ${{ inputs.shots }}
+      PILOT: ${{ inputs.pilot }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: cargo build --release -p survey
-      - run: target/release/survey --seeds "$SEEDS" --shots "$SHOTS" --jobs "$(nproc)" --out survey.json | tee survey.txt
+      - run: target/release/survey --seeds "$SEEDS" --shots "$SHOTS" --pilot "$PILOT" --jobs "$(nproc)" --out survey.json | tee survey.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: survey, path: "survey.*" }

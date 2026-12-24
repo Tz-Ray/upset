@@ -24,6 +24,17 @@ test('bits have names', () => {
     assert.throws(() => name(1408, 0), RangeError);
 });
 
+test('weights have names too, but only if the network flies', () => {
+    const guidance: Region[] = [{ task: 'guidance', kind: 'memory', size: 1024 }];
+    const weights = Int8Array.from({ length: 66 }, (_, i) => i - 30);
+    assert.equal(describe(find(guidance, 944, 7), weights), 'Bit 7 of a weight: how much neuron 1 heeds how far it is off the site, now −30, flipped 98');
+    assert.equal(describe(find(guidance, 944 + 11, 0), weights), 'Bit 0 of a weight: what neuron 2 does by itself, now −19, flipped −20');
+    assert.equal(describe(find(guidance, 944 + 48, 1), weights), 'Bit 1 of a weight: how much neuron 1 counts in braking, now 18, flipped 16');
+    assert.equal(describe(find(guidance, 944 + 65, 0), weights), 'Bit 0 of a weight: which way it leans if all neurons are silent, now 35, flipped 34');
+    assert.equal(describe(find(guidance, 944, 7)), 'Bit 7 of the word at 944 in the memory of guidance');
+    assert.equal(describe(find(guidance, 944 + 66, 0), weights), 'Bit 16 of the word at 1008 in the memory of guidance');
+});
+
 test('every bit has one place, and every place one bit', () => {
     for (const region of regions) {
         const seen = new Set<string>();

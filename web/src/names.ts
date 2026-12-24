@@ -1,5 +1,6 @@
 /** What a bit is for, in words. */
 
+import { WEIGHTS, meaning } from './brain.ts';
 import type { Region } from './pair.ts';
 
 /** The place of the pc is that of x0, which is always 0. */
@@ -39,8 +40,14 @@ export function find(regions: readonly Region[], byte: number, bit: number): Bit
     throw new RangeError(`there is no byte ${byte}`);
 }
 
-export function describe({ region, offset, bit }: Bit): string {
+/** `weights`: those of the network, if it is that which flies */
+export function describe({ region, offset, bit }: Bit, weights?: Int8Array): string {
     const word = Math.floor(offset / 4);
+    const value = region.task === 'guidance' && region.kind === 'memory' ? weights?.[offset - WEIGHTS.from] : undefined;
+    if (value !== undefined) {
+        const other = ((value ^ (1 << (bit % 8))) << 24) >> 24;
+        return `Bit ${bit % 8} of a weight: ${meaning(offset - WEIGHTS.from)}, now ${value}, flipped ${other}`.replaceAll('-', '−');
+    }
     switch (region.kind) {
         case 'registers': return `Bit ${bit} of ${REGISTERS[word]}, a register of ${region.task}`;
         case 'board': return `Bit ${bit} of the board, ${BOARD[word] ?? 'not used'}`;

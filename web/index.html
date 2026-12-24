@@ -36,7 +36,8 @@
       </table>
       <p id="fate"></p>
       <fieldset>
-        <legend>Defences of the next landing</legend>
+        <legend>The next landing</legend>
+        <label>Pilot <select id="pilot"><option value="formulas">formulas</option><option value="network">a neural network</option></select></label>
         <label><input type="checkbox" id="restarts" checked> Start tasks again that fail or get stuck</label>
         <label><input type="checkbox" id="renewals" checked> Begin every round with clean memory and registers</label>
       </fieldset>
@@ -46,6 +47,9 @@
     <section class="memory" aria-label="Memory">
       <div id="regions">
         <div class="region pointed"><h3>Under the pointer</h3><p id="about" aria-live="polite"></p></div>
+        <div class="region pointed" id="brain" hidden><h3>The pilot, a network of eight neurons</h3>
+          <p>Thick lines are strong weights, dashed ones are negative. The fuller a neuron, the
+            stronger its answer. Click a line to flip the top bit of its weight, which turns the sign.</p></div>
       </div>
     </section>
   </div>
@@ -53,7 +57,8 @@
     <p>The program is the real one: the flight software and the real-time kernel of
       <a href="https://github.com/Tz-Ray/escapement">escapement</a>, compiled for RISC-V. The machine around it is emulated here in the page, and
       exactly repeatable, so the page can fly ahead and tell how it will end. How often a flip matters is measured in
-      <a href="https://github.com/Tz-Ray/upset">upset</a>.</p>
+      <a href="https://github.com/Tz-Ray/upset">upset</a>, and how the network learned to fly is in
+      <a href="https://github.com/Tz-Ray/greenhorn">greenhorn</a>.</p>
   </footer>
 </main>
 <script type="module" src="/src/main.ts"></script>

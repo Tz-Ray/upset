@@ -1,18 +1,21 @@
 //! Which bits matter, and when? Flies landings without radiation, except for one single flipped bit.
 //!
-//!     survey [--seeds 10] [--shots 2000] [--jobs 4] [--defences none,both] [--out survey.json]
+//!     survey [--seeds 10] [--shots 2000] [--jobs 4] [--defences none,both] [--pilot formulas|network|weights] [--out survey.json]
 //!
 //! Shots go to random bits at random times. Most need no simulation: if the program writes the byte before it reads it again, or
 //! never touches it again, the flip has no effect, and watching a single flight shows this for every byte and every moment. The
 //! others are flown, each in a copy of the machine, until the copy is again in exactly the state of the one that was not hit, or
 //! until the flight ends.
+//!
+//! `--pilot weights`: the neural network flies, and all shots go to its 66 weights.
 
 mod access;
 mod report;
 mod trial;
 
 use access::{Accesses, Shot};
-use flight::{Defences, Flight, Outcome, Region};
+use flight::{Defences, Flight, Outcome, Pilot, Region, WEIGHTS};
+use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use trial::{Reference, Trial};
@@ -22,11 +25,16 @@ pub struct Options {
     shots: usize,
     jobs: usize,
     defences: Vec<(&'static str, Defences)>,
+    pilot: Pilot,
+    /// Shots go to these bytes only.
+    target: Range<u32>,
     out: Option<String>,
 }
 
 fn options() -> Result<Options, String> {
-    let mut options = Options { seeds: 10, shots: 2000, jobs: 4, defences: Defences::ALL.to_vec(), out: None };
+    let everything = 0..flight::regions(Pilot::Formulas).iter().map(|r| r.size).sum();
+    let mut options =
+        Options { seeds: 10, shots: 2000, jobs: 4, defences: Defences::ALL.to_vec(), pilot: Pilot::Formulas, target: everything.clone(), out: None };
     let mut args = std::env::args().skip(1);
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -38,6 +46,14 @@ fn options() -> Result<Options, String> {
             "--defences" => {
                 let find = |n: &str| Defences::ALL.into_iter().find(|(name, _)| *name == n).ok_or_else(|| format!("there are no defences {n}"));
                 options.defences = value.split(',').map(find).collect::<Result<_, _>>()?;
+            }
+            "--pilot" => {
+                (options.pilot, options.target) = match value.as_str() {
+                    "formulas" => (Pilot::Formulas, everything.clone()),
+                    "network" => (Pilot::Network, everything.clone()),
+                    "weights" => (Pilot::Network, WEIGHTS),
+                    _ => return Err(format!("there is no pilot {value}")),
+                }
             }
             "--out" => options.out = Some(value),
             _ => return Err(format!("unknown option {name}")),
@@ -76,14 +92,15 @@ impl Dice {
     }
 }
 
-fn land(seed: u32, defences: Defences, shots: usize, regions: &[Region]) -> Landing {
-    let start = Flight::new(seed, defences, 0, false);
+fn land(seed: u32, defences: Defences, options: &Options, regions: &[Region]) -> Landing {
+    let Options { pilot, shots, ref target, .. } = *options;
+    let start = Flight::new(pilot, seed, defences, 0, false);
     let reference = Reference::fly(start.clone());
-    let bytes: u32 = regions.iter().map(|r| r.size).sum();
     // The same shots for all defences, as far as the flights take equally long
     let mut dice = Dice(u64::from(seed) << 32);
-    let fired: Vec<Shot> =
-        (0..shots).map(|_| Shot { time: dice.below(reference.end), byte: dice.below(u64::from(bytes)) as u32, bit: dice.below(8) as u32 }).collect();
+    let fired: Vec<Shot> = (0..shots)
+        .map(|_| Shot { time: dice.below(reference.end), byte: target.start + dice.below(target.len() as u64) as u32, bit: dice.below(8) as u32 })
+        .collect();
     let mut accesses = Accesses::new(regions, fired);
     let mut watched = start.clone();
     watched.machine.run_watched(u64::MAX, &mut accesses);
@@ -97,7 +114,7 @@ fn main() {
         eprintln!("{why}");
         std::process::exit(2);
     });
-    let regions = flight::regions();
+    let regions = flight::regions(options.pilot);
     let work: Vec<(usize, u32)> = (0..options.defences.len()).flat_map(|d| (1..=options.seeds).map(move |seed| (d, seed))).collect();
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Vec<Landing>>> = Mutex::new(options.defences.iter().map(|_| Vec::new()).collect());
@@ -105,7 +122,7 @@ fn main() {
         for _ in 0..options.jobs {
             scope.spawn(|| {
                 while let Some(&(d, seed)) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let landing = land(seed, options.defences[d].1, options.shots, &regions);
+                    let landing = land(seed, options.defences[d].1, &options, &regions);
                     eprintln!("{:<9} landing {seed}: {} of {} shots flown", options.defences[d].0, landing.trials.len(), landing.shots);
                     results.lock().expect("no thread has failed")[d].push(landing);
                 }
@@ -116,6 +133,9 @@ fn main() {
     results.iter_mut().for_each(|landings| landings.sort_by_key(|l| l.seed));
     for ((name, _), landings) in options.defences.iter().zip(&results) {
         report::print(name, landings, &regions);
+        if options.target == WEIGHTS {
+            report::print_weights(landings);
+        }
     }
     if let Some(path) = &options.out {
         std::fs::write(path, report::json(&options, &results, &regions)).unwrap_or_else(|why| {

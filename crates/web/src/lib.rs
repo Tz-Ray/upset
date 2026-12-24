@@ -1,7 +1,7 @@
 //! Two landings side by side. Both are the same until one of them is hit. The page calls the functions at the end of this file and
 //! reads what they leave in memory.
 
-use flight::{Bytes, Defences, Flight, Kind, Outcome, Region, address};
+use flight::{Bytes, Defences, Flight, Kind, Outcome, Pilot, Region, address};
 use machine::Watch;
 use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -75,9 +75,9 @@ pub struct Pair {
 }
 
 impl Pair {
-    pub fn new(seed: u32, defences: Defences) -> Pair {
-        let flight = Flight::new(seed, defences, 0, false);
-        let regions = flight::regions();
+    pub fn new(pilot: Pilot, seed: u32, defences: Defences) -> Pair {
+        let flight = Flight::new(pilot, seed, defences, 0, false);
+        let regions = flight::regions(pilot);
         let bytes: u32 = regions.iter().map(|r| r.size).sum();
         Pair {
             twin: flight.clone(),
@@ -201,7 +201,7 @@ struct Page {
 }
 
 static PAGE: LazyLock<Mutex<Page>> = LazyLock::new(|| {
-    let pair = Pair::new(1, Defences::ALL[3].1);
+    let pair = Pair::new(Pilot::Formulas, 1, Defences::ALL[3].1);
     let regions = describe(&pair.regions);
     Mutex::new(Page { pair, memory: [const { Vec::new() }; 3], numbers: [[0.0; NUMBERS]; 2], regions, ahead_x: 0.0 })
 });
@@ -211,8 +211,9 @@ fn page() -> MutexGuard<'static, Page> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn start(seed: u32, restarts: bool, renewals: bool) {
-    page().pair = Pair::new(seed, Defences { restarts, renewals });
+pub extern "C" fn start(seed: u32, network: bool, restarts: bool, renewals: bool) {
+    let pilot = if network { Pilot::Network } else { Pilot::Formulas };
+    page().pair = Pair::new(pilot, seed, Defences { restarts, renewals });
 }
 
 #[unsafe(no_mangle)]
@@ -302,7 +303,7 @@ mod tests {
 
     #[test]
     fn a_flip_makes_a_difference_until_it_is_forgotten() {
-        let mut pair = Pair::new(3, Defences::ALL[3].1);
+        let mut pair = Pair::new(Pilot::Network, 3, Defences::ALL[3].1);
         pair.advance(2_000 * MS + 300);
         assert!(pair.same());
         // Something that will be written before it is read
@@ -315,7 +316,7 @@ mod tests {
 
     #[test]
     fn going_back_and_on_again_is_the_same() {
-        let mut pair = Pair::new(3, Defences::ALL[3].1);
+        let mut pair = Pair::new(Pilot::Network, 3, Defences::ALL[3].1);
         pair.advance(1_700 * MS);
         let print = pair.hit.machine.fingerprint();
         pair.advance(900 * MS);
@@ -329,7 +330,7 @@ mod tests {
 
     #[test]
     fn what_was_seen_ahead_comes_true() {
-        let mut pair = Pair::new(2, Defences::default());
+        let mut pair = Pair::new(Pilot::Formulas, 2, Defences::default());
         pair.advance(1_000 * MS);
         // The pc of the task for the attitude: it will go on somewhere where it may not
         assert!(pair.flip(256 + 128 + 3, 6));

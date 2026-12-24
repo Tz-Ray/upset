@@ -1,4 +1,5 @@
 import machine from 'virtual:machine';
+import { Brain, WEIGHTS } from './brain.ts';
 import { BitMap } from './memory.ts';
 import { describe, distance, duration, find } from './names.ts';
 import { type Craft, type Outcome, Pair } from './pair.ts';
@@ -43,6 +44,12 @@ let slowly = 0;
 // ---------------------------------------------------------------------------------------------------------------- what is shown
 
 const maps: BitMap[] = [];
+/** The number of the first weight, if a network flies */
+const firstWeight = pair.regions.slice(0, pair.regions.findIndex((r) => r.task === 'guidance' && r.kind === 'memory')).reduce((sum, r) => sum + r.size, WEIGHTS.from);
+/** Whether the network flies in this landing */
+let network = false;
+const brain = new Brain((weight) => choose(weight === undefined ? undefined : { byte: firstWeight + weight, bit: 7 }), (weight) => flip(firstWeight + weight, 7));
+get('brain').append(brain.svg);
 {
     const place = get('regions'), cards = new Map<string, HTMLElement>();
     let first = 0;
@@ -122,7 +129,17 @@ function tell(): void {
     const then = !next ? 'Nothing will read it soon.'
         : next.reads ? `It will be read in ${duration(next.nanoseconds)}.`
         : `It will be overwritten in ${duration(next.nanoseconds)}, before anybody reads it. A flip would do nothing.`;
-    about.textContent = `${describe(find(pair.regions, cursor.byte, cursor.bit))}. ${over ? '' : then}`;
+    about.textContent = `${name(cursor.byte, cursor.bit)}. ${over ? '' : then}`;
+}
+
+const name = (byte: number, bit: number): string => describe(find(pair.regions, byte, bit), network ? brain.weights : undefined);
+
+/** Where the lander believes to be, from the newer copy on the board: STATE in names.ts, with 16 bits after the point */
+function belief(memory: Uint8Array): { x: number; y: number; vx: number; vy: number } {
+    const board = new DataView(memory.buffer, memory.byteOffset);
+    const copy = 4 + (board.getUint32(0, true) & 1) * 28;
+    const [x = 0, y = 0, vx = 0, vy = 0] = [0, 4, 8, 12].map((offset) => board.getInt32(copy + offset, true) / 65536);
+    return { x, y, vx, vy };
 }
 
 const cells = (['This one', 'Its twin'] as const).map((name) => {
@@ -156,12 +173,13 @@ function say(what: string, time = pair.time): void {
 // ------------------------------------------------------------------------------------------------------------------- what happens
 
 function flip(byte: number, bit: number, quiet = false): void {
+    const what = name(byte, bit);
     if (over || !pair.flip(byte, bit)) return;
     flips++;
     since ??= pair.time;
     known = undefined;
     if (!quiet) slowly = performance.now() + 2500;
-    if (!quiet) say(`${describe(find(pair.regions, byte, bit))}: flipped.`);
+    if (!quiet) say(`Flipped: ${what.charAt(0).toLowerCase()}${what.slice(1).replace(/, now (\S+), flipped (\S+)$/, ', from $1 to $2')}.`);
 }
 
 function schedule(): void {
@@ -222,7 +240,9 @@ function lookAhead(milliseconds: number): void {
 }
 
 function begin(): void {
-    pair.start(seed, get<HTMLInputElement>('restarts').checked, get<HTMLInputElement>('renewals').checked);
+    network = get<HTMLSelectElement>('pilot').value === 'network';
+    get('brain').hidden = !network;
+    pair.start(seed, network, get<HTMLInputElement>('restarts').checked, get<HTMLInputElement>('renewals').checked);
     [since, known, landing, over, flips, failures, trail] = [undefined, undefined, undefined, false, 0, [], { hit: [], twin: [] }];
     log.replaceChildren();
     say('The landing begins.');
@@ -249,6 +269,11 @@ function frame(now: number): void {
     const { twin, hit, memory, twinMemory, touched } = pair.look();
     const fade = running ? Math.exp(-passed / 150) : 1;
     for (const map of maps) map.draw(memory, twinMemory, touched, fade, cursor);
+    if (network) {
+        const part = (all: Uint8Array): Uint8Array => all.subarray(firstWeight, firstWeight + WEIGHTS.count);
+        const at = cursor ? cursor.byte - firstWeight : -1;
+        brain.draw(part(memory), part(twinMemory), belief(memory), at >= 0 && at < WEIGHTS.count ? at : undefined);
+    }
     news(hit);
     if (since !== undefined && !over && pair.same()) {
         say(`Nothing is left of it, ${duration(pair.time - since)} later.`);

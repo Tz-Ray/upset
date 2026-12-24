@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { WEIGHTS } from '../src/brain.ts';
 import { Pair } from '../src/pair.ts';
 
 const machine = readFileSync(new URL('../../target/wasm32-unknown-unknown/wasm/web.wasm', import.meta.url));
@@ -12,7 +13,7 @@ test('two landings, and a flip in one of them', async () => {
     const pair = await Pair.load(machine);
     assert.equal(pair.regions.length, 13);
     assert.equal(pair.bytes, 7168);
-    pair.start(2, false, false);
+    pair.start(2, false, false, false);
     pair.advance(1000 * MS);
     assert.equal(pair.time, 1000 * MS);
     assert.ok(pair.same());
@@ -37,7 +38,26 @@ test('two landings, and a flip in one of them', async () => {
     assert.equal(end.twin.outcome, 'landed');
     assert.equal(end.hit.faults[2], 1);
 
-    pair.start(2, false, false);
+    pair.start(2, false, false, false);
     assert.equal(pair.time, 0);
     assert.ok(pair.same());
+});
+
+test('the network can be found in the memory, and a turned sign makes it fly elsewhere', async () => {
+    const pair = await Pair.load(machine);
+    pair.start(2, true, false, false);
+    pair.advance(1000 * MS);
+    const first = 4096 + WEIGHTS.from;
+    const weights = Int8Array.from(pair.look().memory.subarray(first, first + WEIGHTS.count));
+    assert.deepEqual([...weights.subarray(0, 6)], [93, 91, -38, -46, -3, 2]);
+    assert.deepEqual([...weights.subarray(57)], [-19, 6, -13, 8, 9, -5, -15, -12, 0]);
+    assert.ok(pair.flip(first + 50, 7)); // what neuron 3 has to say about the brakes
+    const end = (which: 'hit' | 'twin') => {
+        for (;;) {
+            const { outcome, x } = pair.lookAhead(which, 1000);
+            if (outcome !== 'flying') return { outcome, x };
+        }
+    };
+    assert.equal(end('twin').outcome, 'landed');
+    assert.notEqual(end('hit').x, end('twin').x);
 });

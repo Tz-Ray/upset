@@ -12,7 +12,9 @@ six tasks land a spacecraft on Mars, all 57 344 bits of their memory are on the 
 - **The page tells the end before it happens.** A copy flies ahead as soon as you have clicked.
 - **It is the real program:** flight software on the real-time kernel [escapement](https://github.com/Tz-Ray/escapement), compiled for
   RISC-V, not a model of it. The page emulates the processor, its timer, its memory protection and the board.
-- **It is one HTML file** without a server, about 350 KB.
+- **It is one HTML file** without a server, about 560 KB.
+- **Or let a neural network fly.** Choose it as the pilot of the next landing, and its eight neurons are drawn as they work. Each of the 66 lines
+  is a weight that you can hit.
 
 Turn the two defences off and click the top left corner of *Attitude, registers*: that is the program counter.
 

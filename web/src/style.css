@@ -44,5 +44,18 @@ fieldset label { display: block; padding: 3px 0; }
 .region.pointed { order: -1; }
 .region .maps { display: flex; flex-wrap: wrap; gap: 4px calc(var(--cell) * 4); align-items: flex-start; }
 .region .maps span { color: var(--quiet); font-size: .8rem; }
+#brain { grid-row: span 2; }
+#brain p { font-size: .85rem; color: var(--quiet); margin: 0; }
+#brain svg { display: block; width: 100%; max-width: 420px; margin: 0 auto; }
+#brain text { font-size: 12px; fill: var(--quiet); }
+#brain .lines { fill: none; stroke: var(--quiet); opacity: .8; }
+#brain .lines .less { stroke-dasharray: 4 3; }
+#brain .lines .differs { stroke: var(--differs); }
+#brain .lines .pointed { stroke: var(--ink); }
+#brain .lines .differs.pointed { stroke: var(--differs); }
+#brain .targets { fill: none; stroke: transparent; stroke-width: 8; cursor: crosshair; }
+#brain .cell { fill: var(--surface); stroke: var(--quiet); }
+#brain .answer { fill: var(--ink); }
+#brain .answer.less { fill: none; stroke: var(--ink); stroke-width: 1.5; }
 .region canvas { display: block; image-rendering: pixelated; cursor: crosshair; border-radius: 3px; touch-action: manipulation; }
 footer { margin-top: 28px; color: var(--quiet); font-size: .9rem; }

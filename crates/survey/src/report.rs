@@ -2,7 +2,7 @@
 
 use crate::trial::{End, Trial};
 use crate::{Landing, Options};
-use flight::{Kind, Outcome, Region};
+use flight::{Kind, Outcome, Region, WEIGHTS};
 use std::fmt::Write;
 
 /// Between which shares the truth is likely to lie: Wilson's interval, 95 %.
@@ -95,6 +95,28 @@ pub fn print(name: &str, landings: &[Landing], regions: &[Region]) {
     later.sort_unstable();
     if let (Some(half), Some(most)) = (later.get(later.len() / 2), later.last()) {
         println!("  What is forgotten is so after {half} ms (median), {most} ms at most");
+    }
+}
+
+/// For the network: which bits of its weights, and which weights.
+pub fn print_weights(landings: &[Landing]) {
+    let trials = || landings.iter().flat_map(|l| &l.trials);
+    let ended = |t: &&Trial| effect(t) == 4;
+    println!("  Bit of a weight        7      6      5      4      3      2      1      0");
+    for (what, ended_only) in [("read", false), ("not landed", true)] {
+        let counts = (0..8).rev().map(|bit| trials().filter(|t| t.shot.bit == bit && (!ended_only || ended(t))).count());
+        println!("  {what:<16}{}", counts.map(|c| format!("{c:>7}")).collect::<String>());
+    }
+    println!("  How often a flip in each weight ended the landing");
+    for row in 0..10 {
+        // 8 neurons with 5 senses and 1 number of their own each, then 2 outputs with 8 neurons and 1
+        let (first, length) = if row < 8 { (6 * row, 6) } else { (48 + 9 * (row - 8), 9) };
+        let counts = (first..first + length).map(|w| trials().filter(|t| t.shot.byte == WEIGHTS.start + w && ended(t)).count());
+        println!(
+            "  {:<16}{}",
+            if row < 8 { format!("neuron {row}") } else { format!("output {}", row - 8) },
+            counts.map(|c| format!("{c:>5}")).collect::<String>()
+        );
     }
 }
 
