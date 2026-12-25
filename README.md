@@ -55,8 +55,8 @@ again. The others are flown until all of the machine is again as if nothing had 
 - **It is the registers.** All 244 failed landings go back to the 768 bytes in which the registers of six sleeping tasks are kept. The program
   counter is not the worst of them. The worst are those in which a loop keeps an address or a constant for the whole flight, such as `s7` and
   `s8` of *guidance*: every one of the 34 flips there that were read ended the landing. The board that the tasks share needs no defence:
-  state and commands are there twice, with checksums. The rest are counters of the supervisor and the map of *science*. They are there
-  only once, but no flip in them ended a landing.
+  state and commands are there twice, with checksums. The rest are the two words that say which copy is the newest, counters for the
+  supervisor and the map of *science*. They are there only once, but no flip in them ended a landing.
 - **With both defences, no flip moved the landing by a centimetre.** The other three rows have flights that land up to 2 m further away.
 - **What is forgotten is forgotten soon,** half of it within 8 ms.
 
