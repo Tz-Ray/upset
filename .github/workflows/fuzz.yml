@@ -1,4 +1,4 @@
-name: fuzz # many random programs in QEMU and here. The numbers in docs/qemu.md are from here.
+name: fuzz # many random programs in QEMU and here, more than ci has the time for
 
 on:
   workflow_dispatch:

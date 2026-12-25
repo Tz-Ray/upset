@@ -1,10 +1,10 @@
-name: survey # which bits matter? The numbers in the README are from here.
+name: survey # which bits matter? The README's numbers for the network as the pilot are from here.
 
 on:
   workflow_dispatch:
     inputs:
       seeds: { description: Landings for each of the four defences, default: "10" }
-      shots: { description: Flipped bits in each landing, default: "2000" }
+      shots: { description: "Flipped bits in each landing. For weights 500 are enough: nearly all of those have to be flown.", default: "2000" }
       pilot: { description: "Who flies: formulas, network, or weights to hit only those of the network", default: formulas }
 
 permissions:
@@ -17,7 +17,7 @@ defaults:
 jobs:
   survey:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 350
     env:
       SEEDS: ${{ inputs.seeds }}
       SHOTS: ${{ inputs.shots }}
