@@ -34,12 +34,13 @@ test('the crash is in the list when it happens, and once', async () => {
     pair.start(1, false, false, false);
     pair.advance(250 * MS);
     assert.ok(pair.flip(register(ATTITUDE, PC) + 3, 7));
-    const { lines, times } = watch(pair, listed(pair.look().hit), 50 * MS, (all) => all.some((line) => line.startsWith('Crashed')));
+    const { lines, times } = watch(pair, listed(pair.look().hit), 500 * MS, (all) => all.some((line) => line.startsWith('Crashed')));
     assert.deepEqual(lines, ['The supervisor says that attitude reached where it may not.', 'Crashed at 110.0 m/s.']);
     const now = pair.look();
     assert.equal(now.twin.outcome, 'flying');
     assert.ok(now.twin.y > 400, 'the twin is still high up');
-    assert.ok((times[1] ?? 0) <= pair.time && (times[1] ?? 0) > pair.time - 60 * MS, `${times[1]} is the time of the crash, not of what comes later`);
+    assert.equal(times[1], now.hit.milliseconds * MS, 'the time of the crash');
+    assert.ok((times[1] ?? 0) < pair.time, 'and not of the picture that shows it first');
 
     const later = news(listed(now.hit), now.hit, pair.time + 1000 * MS);
     assert.deepEqual(later.lines, []);

@@ -4,6 +4,8 @@ import { defineConfig, type Plugin } from 'vite';
 
 const hash = (text: string): string => `'sha256-${createHash('sha256').update(text).digest('base64')}'`;
 const MACHINE = new URL('../target/wasm32-unknown-unknown/wasm/web.wasm', import.meta.url);
+/** Of what others have written and Rust compiles into the machine */
+const NOTICES = readFileSync(new URL('notices.txt', import.meta.url), 'utf8').trim();
 
 /** `import machine from 'virtual:machine'` gives the compiled machine as base64. */
 function machine(): Plugin {
@@ -32,7 +34,7 @@ function single(): Plugin {
                 .replace(/\s*<script type="module"[^>]*><\/script>/, '')
                 .replace(/\s*<link rel="stylesheet"[^>]*>/, '')
                 .replace('<meta name="viewport"', () => `<meta http-equiv="Content-Security-Policy" content="${policy}">\n<meta name="viewport"`)
-                .replace('</head>', () => `<style>${css}</style>\n</head>`)
+                .replace('</head>', () => `<!--\n${NOTICES}\n-->\n<style>${css}</style>\n</head>`)
                 .replace('</body>', () => `<script type="module">${code}</script>\n</body>`);
             for (const f of [script, style]) delete bundle[f.fileName];
         },
