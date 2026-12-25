@@ -61,13 +61,23 @@ impl Watch for Next {
     }
 }
 
+/// A state to go back to
+struct Kept {
+    time: u64,
+    twin: Flight,
+    hit: Flight,
+    flips: u32,
+}
+
 pub struct Pair {
     regions: Vec<Region>,
     bytes: Bytes,
     twin: Flight,
     hit: Flight,
     time: u64,
-    kept: VecDeque<(u64, Flight, Flight)>,
+    /// How many bits were flipped on the way here
+    flips: u32,
+    kept: VecDeque<Kept>,
     /// Copies that fly ahead to see how it ends. That of the twin is good for the whole landing, the other one until the next flip.
     twin_ahead: Flight,
     ahead: Option<Flight>,
@@ -83,7 +93,8 @@ impl Pair {
             twin: flight.clone(),
             hit: flight.clone(),
             time: 0,
-            kept: VecDeque::from([(0, flight.clone(), flight.clone())]),
+            flips: 0,
+            kept: VecDeque::from([Kept { time: 0, twin: flight.clone(), hit: flight.clone(), flips: 0 }]),
             twin_ahead: flight.clone(),
             ahead: None,
             touched: vec![0; bytes as usize],
@@ -105,7 +116,7 @@ impl Pair {
             }
             self.time = next;
             if next.is_multiple_of(KEPT_EVERY) {
-                self.kept.push_back((next, self.twin.clone(), self.hit.clone()));
+                self.kept.push_back(Kept { time: next, twin: self.twin.clone(), hit: self.hit.clone(), flips: self.flips });
                 if self.kept.len() > KEPT {
                     self.kept.pop_front();
                 }
@@ -116,11 +127,11 @@ impl Pair {
     /// Goes back by at least this much, or to the beginning.
     pub fn back(&mut self, nanoseconds: u64) {
         let to = self.time.saturating_sub(nanoseconds);
-        while self.kept.len() > 1 && self.kept.back().is_some_and(|k| k.0 > to) {
+        while self.kept.len() > 1 && self.kept.back().is_some_and(|k| k.time > to) {
             self.kept.pop_back();
         }
-        if let Some((time, twin, hit)) = self.kept.back() {
-            (self.time, self.twin, self.hit) = (*time, twin.clone(), hit.clone());
+        if let Some(k) = self.kept.back() {
+            (self.time, self.twin, self.hit, self.flips) = (k.time, k.twin.clone(), k.hit.clone(), k.flips);
         }
         self.ahead = None;
     }
@@ -128,7 +139,9 @@ impl Pair {
     pub fn flip(&mut self, byte: u32, bit: u32) -> bool {
         self.ahead = None;
         let address = address(&self.regions, byte);
-        self.hit.run_to(self.time) == Outcome::Flying && address.is_some_and(|a| self.hit.machine.flip(a, bit))
+        let flipped = self.hit.run_to(self.time) == Outcome::Flying && address.is_some_and(|a| self.hit.machine.flip(a, bit));
+        self.flips += u32::from(flipped);
+        flipped
     }
 
     /// When the hit one reads or writes this byte next, in nanoseconds from now, and whether it reads it.
@@ -236,6 +249,12 @@ pub extern "C" fn flip(byte: u32, bit: u32) -> bool {
     page().pair.flip(byte, bit)
 }
 
+/// How many bits were flipped so far. Going back takes back those that came later.
+#[unsafe(no_mangle)]
+pub extern "C" fn flips() -> u32 {
+    page().pair.flips
+}
+
 /// Nanoseconds until the byte is read; the same but negative until it is written; 0 if neither happens soon.
 #[unsafe(no_mangle)]
 pub extern "C" fn next_access(byte: u32) -> f64 {
@@ -326,6 +345,21 @@ mod tests {
         assert_eq!(pair.hit.machine.fingerprint(), print);
         pair.back(u64::MAX);
         assert_eq!(pair.time, 0);
+    }
+
+    #[test]
+    fn going_back_takes_back_the_flips() {
+        let mut pair = Pair::new(Pilot::Formulas, 3, Defences::ALL[3].1);
+        assert!(!pair.flip(7168, 0) && pair.flips == 0, "there is no such byte");
+        for time in [400, 200, 300] {
+            pair.advance(time * MS);
+            assert!(pair.flip(5000, 1));
+        }
+        assert_eq!(pair.flips, 3); // at 0.4, 0.6 and 0.9 s
+        pair.back(100 * MS);
+        assert_eq!((pair.time, pair.flips), (500 * MS, 1));
+        pair.back(u64::MAX);
+        assert_eq!((pair.flips, pair.same()), (0, true));
     }
 
     #[test]

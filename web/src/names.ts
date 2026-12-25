@@ -6,7 +6,7 @@ import type { Region } from './pair.ts';
 /** The place of the pc is that of x0, which is always 0. */
 const REGISTERS = ['pc', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0', 's1', 'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7',
     's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6'];
-const TASKS = ['world', 'supervisor', 'attitude', 'estimator', 'guidance', 'science', 'telemetry'];
+export const TASKS = ['world', 'supervisor', 'attitude', 'estimator', 'guidance', 'science', 'telemetry'];
 
 /** struct board of demo/lander/flight.h, word by word */
 const STATE = ['x', 'height', 'speed to the side', 'speed upwards', 'count of the radar', 'time', 'checksum'];
@@ -62,6 +62,12 @@ export function duration(nanoseconds: number): string {
     if (ms < 10) return `${ms.toFixed(1)} ms`;
     if (ms < 1000) return `${Math.round(ms)} ms`;
     return `${(ms / 1000).toFixed(1)} s`;
+}
+
+/** From radians, and without the whole turns of one that tumbles */
+export function tilt(radians: number): string {
+    const turns = radians / (2 * Math.PI);
+    return `${((turns - Math.round(turns)) * 360).toFixed(1).replace(/^-(0\.0)$/, '$1')}°`;
 }
 
 export function distance(metres: number): string {

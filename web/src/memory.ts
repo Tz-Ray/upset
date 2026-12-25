@@ -26,6 +26,17 @@ export function toCell(region: Region, offset: number, bit: number): { column: n
     return { column: (word % wide(region)) * 32 + 31 - ((offset & 3) * 8 + bit), row: Math.floor(word / wide(region)) };
 }
 
+export interface Place {
+    readonly byte: number;
+    readonly bit: number;
+}
+
+type Part = Pick<BitMap, 'first' | 'region'>;
+export const holds = (map: Part, cursor: Place | undefined): cursor is Place => cursor !== undefined && cursor.byte >= map.first && cursor.byte < map.first + map.region.size;
+
+/** Where the keys are in a map: at the cursor if that is in there, or else at the first bit */
+export const keyed = (map: Part, cursor: Place | undefined): Place => (holds(map, cursor) ? cursor : { byte: map.first, bit: 7 });
+
 export class BitMap {
     readonly canvas: HTMLCanvasElement;
     readonly region: Region;
@@ -54,7 +65,7 @@ export class BitMap {
     }
 
     /** `fade`: what is left of the glow since the last time. Returns how many bits differ. */
-    draw(memory: Uint8Array, twin: Uint8Array, touched: Uint8Array, fade: number, cursor: { byte: number; bit: number } | undefined): number {
+    draw(memory: Uint8Array, twin: Uint8Array, touched: Uint8Array, fade: number, cursor: Place | undefined): number {
         const { region, first } = this;
         const data = this.#image.data, words = wide(region);
         const orange: number[] = [];
@@ -76,7 +87,7 @@ export class BitMap {
         }
         // A few single bits would be easy to overlook, so they get an edge.
         if (orange.length < 100) for (const at of orange) this.#edge(at, DIFFERS);
-        if (cursor && cursor.byte >= first && cursor.byte < first + region.size) {
+        if (holds(this, cursor)) {
             const { column, row } = toCell(region, cursor.byte - first, cursor.bit);
             this.#edge(4 * (row * words * 32 + column), CURSOR);
         }
@@ -97,7 +108,7 @@ export class BitMap {
     }
 
     /** The bit at a place on the screen */
-    at(x: number, y: number): { byte: number; bit: number } {
+    at(x: number, y: number): Place {
         const box = this.canvas.getBoundingClientRect();
         const within = (share: number, count: number): number => Math.min(count - 1, Math.max(0, Math.floor(share * count)));
         const { offset, bit } = toBit(this.region, within((x - box.left) / box.width, this.canvas.width), within((y - box.top) / box.height, this.canvas.height));
@@ -105,7 +116,7 @@ export class BitMap {
     }
 
     /** From one bit to another one, or nothing at the border */
-    move(from: { byte: number; bit: number }, right: number, down: number): { byte: number; bit: number } {
+    move(from: Place, right: number, down: number): Place {
         const { column, row } = toCell(this.region, from.byte - this.first, from.bit);
         const c = Math.min(this.canvas.width - 1, Math.max(0, column + right)), r = Math.min(this.canvas.height - 1, Math.max(0, row + down));
         const { offset, bit } = toBit(this.region, c, r);

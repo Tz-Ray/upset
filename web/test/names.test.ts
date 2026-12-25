@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { columns, rows, toBit, toCell } from '../src/memory.ts';
-import { describe, distance, duration, find } from '../src/names.ts';
+import { describe, distance, duration, find, tilt } from '../src/names.ts';
 import type { Region } from '../src/pair.ts';
 
 const regions: Region[] = [
@@ -54,4 +54,5 @@ test('every bit has one place, and every place one bit', () => {
 test('numbers for people', () => {
     assert.deepEqual([64, 90_000, 3_210_000, 88_000_000, 14_000_000_000].map(duration), ['1 µs', '90 µs', '3.2 ms', '88 ms', '14.0 s']);
     assert.deepEqual([0.0001, -0.004, 0.52, 3.14, 251.7].map(distance), ['less than a millimetre', '4 mm', '52 cm', '3.1 m', '252 m']);
+    assert.deepEqual([0, -1e-6, 0.5, -3, -50].map(tilt), ['0.0°', '0.0°', '28.6°', '-171.9°', '15.2°']);
 });

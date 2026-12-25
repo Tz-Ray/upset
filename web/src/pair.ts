@@ -17,8 +17,10 @@ export interface Craft {
     readonly vy: number;
     readonly tilt: number;
     readonly thrust: number;
+    /** Its own clock, which stops at the end */
+    readonly milliseconds: number;
     readonly outcome: Outcome;
-    /** How often each of the 7 tasks was stopped by the kernel, and how often it got stuck */
+    /** How often each of the 7 tasks was stopped by the kernel, and how often it got stuck, as the supervisor counts */
     readonly faults: readonly number[];
     readonly stuck: readonly number[];
 }
@@ -31,6 +33,7 @@ interface Machine {
     back(nanoseconds: number): void;
     time(): number;
     flip(byte: number, bit: number): number;
+    flips(): number;
     next_access(byte: number): number;
     same(): number;
     look_ahead(twin: number, milliseconds: number): number;
@@ -87,6 +90,11 @@ export class Pair {
         return this.#wasm.flip(byte, bit) !== 0;
     }
 
+    /** How many bits were flipped so far, without those that going back has undone */
+    get flips(): number {
+        return this.#wasm.flips();
+    }
+
     /** What the program does with this byte next, if it does something within 300 ms. */
     nextAccess(byte: number): Access | undefined {
         const n = this.#wasm.next_access(byte);
@@ -118,6 +126,6 @@ export class Pair {
         const at = this.#wasm.numbers(which);
         const n = Array.from(new Float64Array(this.#wasm.memory.buffer, at, 23));
         const [x = 0, y = 0, vx = 0, vy = 0, tilt = 0, thrust = 0] = n;
-        return { x, y, vx, vy, tilt, thrust, outcome: OUTCOMES[n[8] ?? 0] ?? 'panic', faults: n.slice(9, 16), stuck: n.slice(16, 23) };
+        return { x, y, vx, vy, tilt, thrust, milliseconds: n[7] ?? 0, outcome: OUTCOMES[n[8] ?? 0] ?? 'panic', faults: n.slice(9, 16), stuck: n.slice(16, 23) };
     }
 }
