@@ -4,9 +4,10 @@
     fuzz.py [--runs 200] [--first 1] [--jobs 4]          random streams, see programs/fuzz.S
     fuzz.py --lander [--runs 20]                         whole landings, with radiation
 
-A stream mixes arithmetic, multiplication and division, loads, stores and atomic instructions, also at odd addresses, branches,
-compressed instructions and words that are none, and runs in machine or user mode under random memory protection. Both have to
-report the same traps in the same order, and end with the same registers, memory and number of instructions.
+A stream mixes arithmetic, multiplication and division, loads, stores and atomic instructions, also at odd addresses, branches and
+jumps forward, backward and through registers, compressed instructions and words that are none. It runs in user mode, in machine
+mode, or in machine mode with the rights of a user for its data, under random memory protection. Both have to report the same
+traps in the same order, and end with the same registers, memory and number of instructions.
 
 QEMU is taken from the directory $QEMU, from where the tools of escapement put it, or from the PATH. This is about version 9.2:
 others count instructions in other ways.
@@ -28,6 +29,9 @@ RUN = ROOT / "target/release/examples/run"
 NOTES, DATA = 0x87000000, 0x80008000
 KNOWN, UNKNOWN = 0x80001000, 0x80010000  # a stream here is decoded before the start, or on the way
 BASES = (2, 8, 31)  # registers that always point into the data, so that no address is outside of the memory
+COUNTER = 27  # how often the stream may still jump backward, so that it ends
+KEPT = (*BASES, COUNTER)  # what a random instruction must not change
+CLINT = 0x02000000  # a device: its first word holds one bit
 MASK = 0xFFFFFFFF
 END = 31 + 1024  # words that a stream reports at its end
 # QEMU's processor can do more than rv32imac. This turns off what would otherwise make words legal that are not.
@@ -63,24 +67,24 @@ def jal(offset, rd):
 
 
 def compressed(dice):
-    """A random one that neither jumps nor changes a base, and reaches memory only through one. Many are not legal."""
+    """A random one that neither jumps nor changes what is kept, and reaches memory only through a base. Many are not legal."""
     while True:
         c = dice.getrandbits(16)
         quadrant, funct3, rd, low, high = c & 3, c >> 13, c >> 7 & 31, (c >> 2 & 7) + 8, (c >> 7 & 7) + 8
         if quadrant == 3:
             continue
         if quadrant == 0:
-            if funct3 == 0 and low in BASES:
+            if funct3 == 0 and low in KEPT:
                 continue
-            if funct3 != 0 and (high not in BASES or (funct3 == 2 and low in BASES)):
+            if funct3 != 0 and (high not in BASES or (funct3 == 2 and low in KEPT)):
                 continue
         if quadrant == 1:
-            if funct3 in (1, 5, 6, 7) or (funct3 in (0, 2, 3) and rd in BASES) or (funct3 == 4 and high in BASES):
+            if funct3 in (1, 5, 6, 7) or (funct3 in (0, 2, 3) and rd in KEPT) or (funct3 == 4 and high in KEPT):
                 continue
         if quadrant == 2:
             if funct3 == 4 and (c >> 2 & 31) == 0:  # c.jr, c.jalr and c.ebreak
                 continue
-            if funct3 in (0, 2, 4) and rd in BASES:
+            if funct3 in (0, 2, 4) and rd in KEPT:
                 continue
         return c
 
@@ -89,7 +93,7 @@ def instruction(dice):
     """One that does not jump, as (size, word)"""
     reg = lambda: dice.randrange(32)  # noqa: E731
     base = lambda: dice.choice(BASES)  # noqa: E731
-    rd = dice.choice([r for r in range(32) if r not in BASES])
+    rd = free(dice)
     kind = dice.random()
     if kind < 0.25:
         return 2, compressed(dice)
@@ -119,18 +123,74 @@ def instruction(dice):
     return 4, dice.choice((0x0000707F, 0xFFFFFFFF, 0x02007033 | 0x7F << 25, 0x00003003, 0x0000301B, 0x00000043, 0x00000057, 0x80000033))
 
 
+def free(dice, first=0):
+    """A register that may change"""
+    return dice.choice([r for r in range(first, 32) if r not in KEPT])
+
+
+def words(*parts):
+    """(size, word) one after the other, as bytes"""
+    return b"".join(word.to_bytes(size, "little") for size, word in parts)
+
+
+def group(dice):
+    """A few instructions that belong together, because one of them alone would spoil a base or have no address"""
+    if dice.random() < 0.3:  # c.addi16sp, a look at what it did, and back again
+        steps = dice.choice([n for n in range(-31, 32) if n != 0])
+        add = lambda n: 0x6101 | (n >> 5 & 1) << 12 | (n & 1) << 6 | (n >> 2 & 1) << 5 | (n >> 3 & 3) << 3 | (n >> 1 & 1) << 2  # noqa: E731
+        return words((2, add(steps)), (4, i_type(0, 2, 0, free(dice), 0x13)), (2, add(-steps)))
+    at, registers = free(dice, 1), lambda: (dice.randrange(32), at, 2, free(dice), 0x2F)
+    device = 4, CLINT | at << 7 | 0x37
+    if dice.random() < 0.5:
+        return words(device, (4, r_type(dice.choice((0, 1, 4, 8, 12, 16, 20, 24, 28)) << 2, *registers())))
+    held = dice.choice([r for r in range(32) if r not in (*KEPT, at)])
+    return words(device, (4, r_type(2 << 2, 0, at, 2, held, 0x2F)), (4, r_type(3 << 2, *registers())))
+
+
+JUMPS = {"far": 4, "short": 2, "register": 12, "short register": 10}  # how many bytes each kind has
+
+
+def jump(dice, kind, offset):
+    """By `offset` from its first instruction, always or if some registers say so"""
+    if kind == "far":
+        if dice.random() < 0.3:
+            return words((4, jal(offset, dice.choice((0, 1, 5)))))
+        return words((4, branch(offset, dice.randrange(32), dice.randrange(32), dice.choice((0, 1, 4, 5, 6, 7)))))
+    if kind == "short":
+        o = offset
+        if dice.random() < 0.3:  # c.j or c.jal
+            bits = (o >> 11 & 1) << 12 | (o >> 4 & 1) << 11 | (o >> 8 & 3) << 9 | (o >> 10 & 1) << 8 | (o >> 6 & 1) << 7 | (o >> 7 & 1) << 6
+            return words((2, dice.choice((0xA001, 0x2001)) | bits | (o >> 1 & 7) << 3 | (o >> 5 & 1) << 2))
+        bits = (o >> 8 & 1) << 12 | (o >> 3 & 3) << 10 | dice.randrange(8) << 7 | (o >> 6 & 3) << 5  # c.beqz or c.bnez
+        return words((2, dice.choice((0xC001, 0xE001)) | bits | (o >> 1 & 3) << 3 | (o >> 5 & 1) << 2))
+    # auipc and addi make the address, and sometimes one that is odd. The lowest bit has to be ignored.
+    at, more = free(dice, 1), dice.getrandbits(12) - 2048 if kind == "register" else 0
+    offset += dice.randrange(2) - more
+    address = (4, (offset + 0x800 & 0xFFFFF000) | at << 7 | 0x17), (4, i_type(offset, at, 0, at, 0x13))
+    if kind == "register":
+        return words(*address, (4, i_type(more, at, 0, free(dice), 0x67)))
+    return words(*address, (2, dice.choice((0x8002, 0x9002)) | at << 7))  # c.jr or c.jalr
+
+
 def stream(dice, count):
-    """With branches and jumps forward, to where an instruction begins"""
-    parts = [None if dice.random() < 0.08 else instruction(dice) for _ in range(count)]
-    sizes = [4 if p is None else p[0] for p in parts]
+    """With branches and jumps to where an instruction or a group of them begins"""
+    parts = []  # bytes, or what kind of jump and whether it goes backward
+    for _ in range(count):
+        kind = dice.random()
+        if kind < 0.08:
+            parts.append((dice.choice(tuple(JUMPS)), dice.random() < 0.3))
+        else:
+            parts.append(group(dice) if kind < 0.10 else words(instruction(dice)))
+    sizes = [len(p) if isinstance(p, bytes) else JUMPS[p[0]] + (6 if p[1] else 0) for p in parts]
     code = b""
     for i, part in enumerate(parts):
-        if part is None:
-            offset = sum(sizes[i : i + dice.randint(1, 12)])
-            registers = dice.randrange(32), dice.randrange(32)
-            link = dice.choice((0, 1, 5))
-            part = 4, jal(offset, link) if dice.random() < 0.3 else branch(offset, *registers, dice.choice((0, 1, 4, 5, 6, 7)))
-        code += part[1].to_bytes(part[0], "little")
+        if isinstance(part, bytes):
+            code += part
+        elif part[1]:  # backward: bge x0, x27, over the jump; c.addi x27, -1; and the jump
+            code += words((4, branch(sizes[i], COUNTER, 0, 5)), (2, 0x107D | COUNTER << 7))
+            code += jump(dice, part[0], -6 - sum(sizes[max(0, i - dice.randint(1, 12)) : i]))
+        else:
+            code += jump(dice, part[0], sum(sizes[i : i + dice.randint(1, 12)]))
     return code + struct.pack("<I", 0x73) * 16  # wherever the last jump goes, there is an ecall
 
 
@@ -155,17 +215,18 @@ def protection(dice, code, size):
 def random_run(seed):
     dice = random.Random(seed)
     code = dice.choice((KNOWN, UNKNOWN))
-    words = stream(dice, dice.choice((40, 400, 1500)))
-    addresses, configs = protection(dice, code, len(words))
-    user = dice.random() < 0.7
+    instructions = stream(dice, dice.choice((40, 400, 1500)))
+    addresses, configs = protection(dice, code, len(instructions))
+    mode = dice.choice((0, 0, 0, 3 << 11, 3 << 11 | 1 << 17))  # user, machine, and machine with MPRV: the data as a user
     interesting = (0, 1, 2, MASK, 0x80000000, 0x7FFFFFFF)
     registers = [dice.choice(interesting) if dice.random() < 0.2 else dice.getrandbits(32) for _ in range(31)]
     for b in BASES:
         registers[b - 1] = DATA + 2048 + dice.choice((0, 0, 0, 0, 4, -4, 1, 2, 3))
-    notes = struct.pack("<16I4I2I", *addresses, *configs, 0 if user else 3 << 11, code)
+    registers[COUNTER - 1] = dice.randrange(100)
+    notes = struct.pack("<16I4I2I", *addresses, *configs, mode, code)
     notes = notes.ljust(128, b"\0") + struct.pack("<31I", *registers)
     data = dice.randbytes(4096)
-    return ROOT / "programs/fuzz.elf", 0, [(NOTES, notes), (code, words), (DATA, data)]
+    return ROOT / "programs/fuzz.elf", 0, [(NOTES, notes), (code, instructions), (DATA, data)]
 
 
 def shorter(run, count):
@@ -214,9 +275,10 @@ def both(run, directory, seed):
         command += ["-device", f"loader,addr={address:#x},file={path},force-raw=on"]
         mine.append(f"{address:#x}=@{path}")
     results = []
+    patience = 60 if program.name == "fuzz.elf" else 600  # seconds; one that goes astray may never end
     for line in (command, mine):
         try:
-            done = subprocess.run(line, stdin=subprocess.DEVNULL, capture_output=True, timeout=600, check=False)
+            done = subprocess.run(line, stdin=subprocess.DEVNULL, capture_output=True, timeout=patience, check=False)
             results.append((done.returncode, done.stdout))
         except subprocess.TimeoutExpired as late:
             results.append((None, late.stdout or b""))
