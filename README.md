@@ -5,18 +5,18 @@
 Radiation in space flips bits in memory. Engineers call that a *single-event upset*. This is a page on which you do it yourself:
 six tasks land a spacecraft on Mars, all 57 344 bits of their memory are on the screen, and you click one.
 
-![The page: on the left a lander has hit the ground at 86 m/s while its untouched twin is still 18 m up. On the right the memory of the tasks, full of orange bits.](docs/images/page.jpg)
+![The page: on the left a lander has hit the ground at 120 m/s while its untouched twin is still 19 m up. On the right the memory of the tasks, where all that one flipped bit has changed is orange.](docs/images/page.jpg)
 
 - **A twin flies along** that nobody touches. Whatever is different from it turns orange, so you see one flipped bit spread through the
   memory of the tasks, or vanish a few milliseconds later when the program writes something else there.
 - **The page tells the end before it happens.** A copy flies ahead as soon as you have clicked.
 - **It is the real program:** flight software on the real-time kernel [escapement](https://github.com/Tz-Ray/escapement), compiled for
   RISC-V, not a model of it. The page emulates the processor, its timer, its memory protection and the board.
-- **It is one HTML file** without a server, about 560 KB.
+- **It is one HTML file** without a server, about 570 KB.
 - **Or let a neural network fly.** Choose it as the pilot of the next landing, and its eight neurons are drawn as they work. Each of the 66 lines
   is a weight that you can hit.
 
-Turn the two defences off and click the top left corner of *Attitude, registers*: that is the program counter.
+Turn the two defences off, press *New landing*, and click the top left corner of *Attitude, registers*: that is the program counter.
 
 ## How it works
 
@@ -30,18 +30,20 @@ Turn the two defences off and click the top left corner of *Attitude, registers*
 ```
 
 The machine is **exactly repeatable**. Time is counted in instructions, nothing comes from outside, and a whole computer is a value that can
-be copied. So "what if" is a copy: the page keeps one from every second to go back to, and compares all of the memory of two machines for
-every picture it draws.
+be copied. So "what if" is a copy: the page keeps one from every half second to go back to, and compares all of the memory of two machines
+for every picture it draws.
 
-It is also **the same as QEMU, byte for byte**. That is tested on random streams of instructions under random memory protection, and on
-whole landings with flipped bits. The comparison found three mistakes in this machine that seven landings had not shown, and one in
-QEMU 9.2 that had been known and is corrected in 10.0. [docs/qemu.md](docs/qemu.md) has the details.
+It can also be **the same as QEMU, byte for byte**. That is tested on random streams of instructions under random memory protection, and on
+whole landings with flipped bits. For this a switch, `like_qemu`, makes the machine do what QEMU 9.2 does in its own way. The page, `survey`
+and `storm` leave it off and follow the manual. Their landings are those of QEMU as long as no bit flips. After a flip they can go another
+way, and then only the statistics are the same. The comparison found three mistakes in this machine that seven landings had not shown, and one
+in QEMU 9.2 that had been known and is corrected in 10.0. [docs/qemu.md](docs/qemu.md) has the details.
 
 ## Which bits matter?
 
 `survey` flies ten landings without radiation, except for one single flipped bit, and does so for 20 000 random bits and moments with each
-set of defences. Most need no flight: 88 % of all flips hit a byte that nobody reads before it is written again. The others are flown
-until all of the machine is again as if nothing had happened, or until the landing ends. Of 20 000 flips each:
+set of defences (`--seeds 10 --shots 2000`). Most need no flight: 88 % of all flips hit a byte that nobody reads before it is written
+again. The others are flown until all of the machine is again as if nothing had happened, or until the landing ends. Of 20 000 flips each:
 
 | Defences of the lander | never read | forgotten | left a trace, but landed | landing failed |
 |---|---|---|---|---|
@@ -52,13 +54,14 @@ until all of the machine is again as if nothing had happened, or until the landi
 
 - **It is the registers.** All 244 failed landings go back to the 768 bytes in which the registers of six sleeping tasks are kept. The program
   counter is not the worst of them. The worst are those in which a loop keeps an address or a constant for the whole flight, such as `s7` and
-  `s8` of *guidance*: every one of the 34 flips there that were read ended the landing. No defence is needed for the board that the tasks
-  share, because everything on it is there twice, with checksums.
+  `s8` of *guidance*: every one of the 34 flips there that were read ended the landing. The board that the tasks share needs no defence:
+  state and commands are there twice, with checksums. The rest are counters of the supervisor and the map of *science*. They are there
+  only once, but no flip in them ended a landing.
 - **With both defences, no flip moved the landing by a centimetre.** The other three rows have flights that land up to 2 m further away.
 - **What is forgotten is forgotten soon,** half of it within 8 ms.
 
 **Is a neural network a sturdier pilot than formulas?** No, and not a worse one either. The same survey with the network at the controls,
-again 20 000 flips for each set of defences, and in how many of them the landing failed:
+again 20 000 flips for each set of defences (`--pilot network`), and in how many of them the landing failed:
 
 | Pilot | none | restarts | renewals | both |
 |---|---|---|---|---|
@@ -67,7 +70,8 @@ again 20 000 flips for each set of defences, and in how many of them the landing
 
 The two programs come from two versions of the kernel, so they differ in a little more than the pilot. Of the 264
 failures, 257 began in the registers again, and the other 7 in the memory of *guidance*, where the 66 bytes of weights are. To see more of
-those, `survey --pilot weights` hits nothing else. Of 2 400 flips in six landings without defences, 142 ended the landing:
+those, `survey --pilot weights --seeds 6 --shots 400` hits nothing else. Of these 2 400 flips in six landings without defences, 142 ended
+the landing:
 
 | Bit of the weight | 7 (the sign) | 6 | 5 | 4 | 3 to 0 |
 |---|---|---|---|---|---|
@@ -99,7 +103,7 @@ At 4 000 flips in a landing, restarts alone then save 46 landings of 50 instead 
 
 ## Try it
 
-The page needs Rust with the target `wasm32-unknown-unknown`, and Node 24:
+The page needs Rust 1.88 or newer with the target `wasm32-unknown-unknown`, and Node 24:
 
 ```sh
 cd web
@@ -107,7 +111,7 @@ npm ci
 npm run machine && npm run build     # writes web/dist/index.html: open it in a browser
 ```
 
-The rest needs Rust only, and QEMU for the comparison:
+The rest needs Rust only. The comparison also needs Python 3.10 or newer, and QEMU, which `tools/fetch.sh` gets for Linux on x86-64:
 
 ```sh
 cargo test --workspace --release
@@ -127,4 +131,4 @@ tools/fetch.sh && cargo build --release --example run && tools/fuzz.py
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The page also contains parts of Rust's standard library, with [their notices](web/notices.txt) in the same file.
