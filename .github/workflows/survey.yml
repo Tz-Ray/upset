@@ -1,10 +1,10 @@
-name: survey # which bits matter? The README's numbers for the network as the pilot are from here.
+name: survey # which bits matter? The README's row for the network (`--pilot network`) is from here, its tables for formulas and weights are not.
 
 on:
   workflow_dispatch:
     inputs:
       seeds: { description: Landings for each of the four defences, default: "10" }
-      shots: { description: "Flipped bits in each landing. For weights 500 are enough: nearly all of those have to be flown.", default: "2000" }
+      shots: { description: "Flipped bits in each landing. For weights 500 are enough: without renewals nearly all of those have to be flown.", default: "2000" }
       pilot: { description: "Who flies: formulas, network, or weights to hit only those of the network", default: formulas }
 
 permissions:
