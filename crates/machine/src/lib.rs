@@ -82,6 +82,8 @@ const EXTERNAL: u32 = 1 << 11;
 const MIE: u32 = 1 << 3;
 const MPIE: u32 = 1 << 7;
 const MPP: u32 = 3 << 11;
+/// Loads and stores of machine mode go as those of the mode in MPP.
+const MPRV: u32 = 1 << 17;
 /// What a program can change in mstatus. There is no floating point, but the bits that switch it on and off can be written.
 const STATUS_BITS: u32 = 0x007e_79aa;
 
@@ -524,6 +526,9 @@ impl Machine {
                 let r = &mut self.registers;
                 r.machine_mode = r.status & MPP != 0;
                 r.status = r.status & !(MIE | MPP) | MPIE | if r.status & MPIE != 0 { MIE } else { 0 };
+                if !r.machine_mode {
+                    r.status &= !MPRV;
+                }
                 r.pc = r.epc;
                 self.look = true;
                 return Ok(());
@@ -568,10 +573,8 @@ impl Machine {
                     }
                     _ => false,
                 };
-                if held {
-                    self.write::<4, W>(a, b, watch)?;
-                }
-                self.registers.x[i.rd as usize & 63] = u32::from(!held);
+                let stored = if held { self.write::<4, W>(a, b, watch) } else { Ok(()) };
+                return self.finish(i, after, u32::from(!held), stored);
             }
             Op::Csrrw | Op::Csrrs | Op::Csrrc | Op::Csrrwi | Op::Csrrsi | Op::Csrrci => {
                 let operand = if matches!(i.op, Op::Csrrw | Op::Csrrs | Op::Csrrc) { a } else { u32::from(i.rs1) };
@@ -607,12 +610,22 @@ impl Machine {
                     Op::AmoMinu => old.min(b),
                     _ => old.max(b),
                 };
-                self.write::<4, W>(a, new, watch)?;
-                self.registers.x[i.rd as usize & 63] = old;
+                let stored = self.write::<4, W>(a, new, watch);
+                return self.finish(i, after, old, stored);
             }
         }
         self.registers.pc = after;
         Ok(())
+    }
+
+    /// The end of an atomic instruction. As after a plain store, it is over also when a device was written and the machine stops to
+    /// look at its alarm. Only an exception leaves everything as it was.
+    fn finish(&mut self, i: Instruction, after: u32, result: u32, stored: Result<(), Trouble>) -> Result<(), Trouble> {
+        if stored.is_ok() || !matches!(self.trouble, Break::Exception(_)) {
+            self.registers.x[i.rd as usize & 63] = result;
+            self.registers.pc = after;
+        }
+        stored
     }
 
     /// QEMU translates instructions in blocks and counts a block when it enters it. Waiting leaves the block in the middle, so
@@ -642,7 +655,7 @@ impl Machine {
 
     /// An atomic instruction that may not do what it wants is a matter of storing.
     fn may_change(&mut self, pc: u32, address: u32) -> Result<(), Trouble> {
-        if self.registers.machine_mode || self.protection.may_write(address, 4) {
+        if self.data_of_machine_mode() || self.protection.may_write(address, 4) {
             return Ok(());
         }
         let blames_load = self.like_qemu && !self.protection.may_read(address, 4) && self.alone(pc);
@@ -667,9 +680,16 @@ impl Machine {
 
     // -------------------------------------------------------------------------------------------------------------- memory
 
+    /// Whether loads and stores have the rights of machine mode now
+    #[inline(always)]
+    fn data_of_machine_mode(&self) -> bool {
+        let r = &self.registers;
+        r.machine_mode && (r.status & MPRV == 0 || r.status & MPP != 0)
+    }
+
     #[inline(always)]
     fn read<const SIZE: u32, W: Watch>(&mut self, address: u32, watch: &mut W) -> Result<u32, Trouble> {
-        let machine = self.registers.machine_mode;
+        let machine = self.data_of_machine_mode();
         let doubt = if machine { !address.is_multiple_of(SIZE) } else { !self.protection.may_read(address, SIZE) };
         if doubt && let Some(at) = self.protection.refuses(address, SIZE, protection::READ, machine) {
             return Err(self.raise(Cause::LoadFault, at, false));
@@ -684,7 +704,7 @@ impl Machine {
 
     #[inline(always)]
     fn write<const SIZE: u32, W: Watch>(&mut self, address: u32, value: u32, watch: &mut W) -> Result<(), Trouble> {
-        let machine = self.registers.machine_mode;
+        let machine = self.data_of_machine_mode();
         let doubt = if machine { !address.is_multiple_of(SIZE) } else { !self.protection.may_write(address, SIZE) };
         if doubt && let Some(at) = self.protection.refuses(address, SIZE, protection::WRITE, machine) {
             return Err(self.raise(Cause::StoreFault, at, false));
@@ -819,5 +839,63 @@ impl Machine {
         }
         self.look = true;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The same programs do the same in QEMU 9.2.4, except for the one at an odd address, see docs/qemu.md.
+
+    use super::*;
+
+    const CLINT: u32 = 0x0200_0000;
+    const WORD: u32 = RAM + 0x100;
+    /// Where the programs here have their handler
+    const HANDLER: u32 = RAM + 0x80;
+
+    /// A machine with a program at its start, words as clang's assembler makes them. An ebreak ends it, in the handler.
+    fn after(program: &[u32], registers: &[(usize, u32)]) -> Machine {
+        let mut machine = Machine::new(4096, 0);
+        let bytes: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
+        assert!(machine.poke(RAM, &bytes) && machine.poke(HANDLER, &0x1050_0073_u32.to_le_bytes()) && machine.poke(WORD, &7_u32.to_le_bytes()));
+        machine.registers.vector = HANDLER;
+        for &(number, value) in registers {
+            machine.registers.x[number] = value;
+        }
+        assert_eq!(machine.run(1000), Stop::Idle, "it has to get to the wfi in the handler, not to run on and on");
+        machine
+    }
+
+    #[test]
+    fn atomic_instructions_on_a_device_are_over_after_one_time() {
+        let machine = after(&[0x40b5_262f, 0x0005_2683, 0x0010_0073], &[(10, CLINT), (11, 1)]); // amoor.w a2, a1, (a0); lw a3, 0(a0); ebreak
+        assert_eq!((machine.register(12), machine.register(13)), (0, 1), "what was there before, and what is there now");
+        let machine = after(&[0x1005_26af, 0x18b5_262f, 0x0005_2683, 0x0010_0073], &[(10, CLINT), (11, 1)]); // lr.w a3, (a0); sc.w a2, a1, (a0); ...
+        assert_eq!((machine.register(12), machine.register(13)), (0, 1), "it has stored, and says so");
+        // One that may not store has done nothing, and is where the handler finds it.
+        let machine = after(&[0x40b5_262f], &[(10, WORD + 1), (12, 5)]);
+        assert_eq!((machine.register(12), machine.registers.epc, machine.registers.cause), (5, RAM, Cause::StoreMisaligned as u32));
+    }
+
+    #[test]
+    fn machine_mode_can_load_and_store_with_the_rights_of_a_user() {
+        let user = 1 << 17; // mstatus.MPRV, with user mode as the mode before
+        // csrw mstatus, t0; then one access to a word that no entry allows; ebreak
+        for (access, cause) in [(0x0005_2583, Cause::LoadFault), (0x00b5_2023, Cause::StoreFault), (0x40b5_262f, Cause::StoreFault)] {
+            let machine = after(&[0x3002_9073, access, 0x0010_0073], &[(5, user), (10, WORD)]);
+            assert_eq!((machine.registers.cause, machine.registers.epc, machine.registers.value), (cause as u32, RAM + 4, WORD), "{access:08x}");
+            let machine = after(&[0x3002_9073, access, 0x0010_0073], &[(5, user | MPP), (10, WORD)]);
+            assert_eq!(machine.registers.cause, Cause::Breakpoint as u32, "{access:08x} with machine mode as the mode before");
+        }
+    }
+
+    #[test]
+    fn the_rights_of_a_user_end_when_a_user_goes_on() {
+        // csrw pmpaddr0, t2; csrw pmpcfg0, t3: a user may do everything; csrw mstatus, t0; csrw mepc, t1; mret, and there an ecall
+        let program = [0x3b03_9073, 0x3a0e_1073, 0x3002_9073, 0x3413_1073, 0x3020_0073, 0x0000_0073];
+        for (before, cause, left) in [(0, Cause::CallFromUser, 0), (MPP, Cause::CallFromMachine, 1 << 17)] {
+            let machine = after(&program, &[(7, u32::MAX), (28, 0x1f), (5, 1 << 17 | before), (6, RAM + 20)]);
+            assert_eq!((machine.registers.cause, machine.registers.status & 1 << 17), (cause as u32, left));
+        }
     }
 }
