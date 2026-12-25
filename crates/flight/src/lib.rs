@@ -225,7 +225,8 @@ impl Flight {
         }
     }
 
-    /// How often each task was stopped by the kernel, as the supervisor has seen it, and how often it got stuck.
+    /// How often each task was stopped by the kernel, and how often it got stuck, both as the supervisor counts. Its counters and
+    /// registers can be hit too, so after a flip there this may say what never happened.
     pub fn failures(&self) -> [(u32, u32); 7] {
         std::array::from_fn(|t| (self.word(128 + 20 + 4 * t as u32), self.word(128 + 48 + 4 * t as u32)))
     }
@@ -262,6 +263,23 @@ mod tests {
         assert_eq!(weights[48..57], [32, -55, 41, 15, -70, -30, 45, -5, 0]);
         assert_eq!(weights[57..], [-19, 6, -13, 8, 9, -5, -15, -12, 0]);
         assert_eq!(flight.run(u64::MAX / MILLISECOND), Outcome::Landed);
+    }
+
+    /// Flights here follow the manual, and only the comparison with QEMU sets `like_qemu`. docs/qemu.md says when that matters.
+    #[test]
+    fn without_radiation_the_ways_of_qemu_change_nothing() {
+        let report = |seed, defences, gap, like_qemu| {
+            let mut flight = Flight::new(Pilot::Formulas, seed, defences, gap, true);
+            assert!(!flight.machine.like_qemu);
+            flight.machine.like_qemu = like_qemu;
+            assert_eq!(flight.run(10_000), Outcome::Flying);
+            flight.machine.bus.uart.output // the reports of ten seconds, a quarter of a landing
+        };
+        for (seed, (_, defences)) in (1..).zip(Defences::ALL) {
+            assert!(report(seed, defences, 0, false) == report(seed, defences, 0, true), "landing {seed}");
+        }
+        let stormy = Defences { restarts: true, renewals: false };
+        assert!(report(2, stormy, 1000, false) != report(2, stormy, 1000, true), "with 1,000 flips a second it is another flight");
     }
 
     #[test]

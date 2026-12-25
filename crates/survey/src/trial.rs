@@ -34,7 +34,7 @@ impl Reference {
 pub struct Trial {
     pub shot: Shot,
     pub end: End,
-    /// How often tasks were stopped by the kernel, and how often they got stuck; 0 if the flip was forgotten
+    /// How often tasks were stopped by the kernel, and how often they got stuck, as the supervisor counts; 0 if the flip was forgotten
     pub faults: u32,
     pub stuck: u32,
 }
