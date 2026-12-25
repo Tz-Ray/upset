@@ -27,8 +27,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --release -- --deny warnings
       - run: cargo test --workspace --release
+      - name: The oldest Rust that Cargo.toml promises
+        run: |
+          oldest=$(sed -n 's/^rust-version = "\([0-9.]*\)".*/\1/p' Cargo.toml)
+          rustup toolchain install "$oldest" --profile minimal --no-self-update
+          cargo "+$oldest" check --workspace --all-targets
 
-  qemu: # is it the same as in QEMU?
+  streams: # is it the same as in QEMU? Without interrupts QEMU does the same every time, so a difference here is a mistake.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -38,8 +43,16 @@ jobs:
       - run: cargo build --release --example run
       - name: Random instructions, other ones each time
         run: python3 tools/fuzz.py --runs 2000 --first "$((GITHUB_RUN_NUMBER * 10000))"
-      - name: Whole landings
-        run: python3 tools/fuzz.py --lander --runs 12
+
+  landings: # The same question. The page does not wait for the answer, because two runs of QEMU are not always the same here.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: tools/fetch.sh
+      - run: cargo build --release --example run
+      - run: python3 tools/fuzz.py --lander --runs 12
 
   page:
     runs-on: ubuntu-24.04
@@ -54,7 +67,7 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
-      - run: npm test
+      - run: npm test # also in the Chrome that comes with the runner
         working-directory: web
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with: { path: web/dist }
@@ -82,7 +95,7 @@ jobs:
         run: gitleaks git --redact --verbose .
 
   publish:
-    needs: [rust, page, lint]
+    needs: [rust, streams, page, lint]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
